@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "baseUrl": "https://raw.githubusercontent.com/MiguelDLM/orfanik/main/store/firmware/",
+  "items": [
+    {
+      "id": "pixel_cap_custom_v1706",
+      "name": "Pixel Cap Custom (Completo)",
+      "version": "20.26-c3",
+      "chip": "AC635N",
+      "model": "TR2403R005",
+      "type": "custom",
+      "badge": "⚡",
+      "description": "Firmware modular: batería real (VBAT), botón multi-ranura, efectos MCU, brillo configurable y nombre BLE personalizable.",
+      "path": "packages/TR2403R005_17_06_000110_custom.ufw",
+      "size": 1018880,
+      "sha256": "c361d68bf3837f062b1b26121b048d475578005adb4266f737260668e12d2142"
+    },
+    {
+      "id": "stock_tr2403r005_1706",
+      "name": "Firmware Oficial Stock",
+      "version": "17.06",
+      "chip": "AC635N",
+      "model": "TR2403R005",
+      "type": "stock",
+      "badge": "🛡️",
+      "description": "Firmware original de fábrica (MCU v17.06 / BLE v1.10) para restaurar la gorra en cualquier momento.",
+      "path": "packages/TR2403R005_17_06_000110_stock.ufw",
+      "size": 1018880,
+      "sha256": "1b0f617d48bca87cc85d80015d3dc394c97c8430a13a524c1a17394cb5de2b46"
+    }
+  ]
+}

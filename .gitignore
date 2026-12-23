@@ -1,0 +1,28 @@
+# Binarios y artefactos extraídos (no versionar)
+*.apk
+*.aab
+*.dex
+apk/
+extracted/
+modules/
+
+# Android / Gradle local
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Node / JS
+node_modules/
+dist/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
