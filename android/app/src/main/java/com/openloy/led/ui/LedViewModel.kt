@@ -209,6 +209,7 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
     val lastDeviceLabel: StateFlow<String?> = _lastDeviceLabel.asStateFlow()
 
     private var reconnectJob: Job? = null
+    private var batteryPollJob: Job? = null
     private var manualDisconnect: Boolean = false
 
     private val _isRhythmActive = MutableStateFlow(false)
@@ -253,9 +254,17 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
                         _lastDeviceLabel.value = "${name ?: "Orfanik"} ($addr)"
                     }
                     refreshDeviceInfo()
-                    kotlinx.coroutines.delay(600)
-                    refreshModBattery()
+                    batteryPollJob?.cancel()
+                    batteryPollJob = viewModelScope.launch {
+                        kotlinx.coroutines.delay(600)
+                        while (ble.connectionState.value == ConnectionState.READY) {
+                            refreshModBattery()
+                            kotlinx.coroutines.delay(30_000)
+                        }
+                    }
                 } else if (state == ConnectionState.DISCONNECTED) {
+                    batteryPollJob?.cancel()
+                    batteryPollJob = null
                     stopActiveLoop()
                     _devInfo.value = null
                     _paramDev.value = null
@@ -1633,17 +1642,48 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun batteryPercentFromMv(vbatMv: Int): Int {
+        // Piecewise Li-Po curve calibrated for AC635N AD_CH_VBAT under active LED matrix load
+        val points = intArrayOf(
+            3300, 0,
+            3500, 10,
+            3650, 25,
+            3750, 50,
+            3850, 72,
+            3950, 90,
+            4030, 100
+        )
+        if (vbatMv <= points[0]) return 0
+        if (vbatMv >= points[points.size - 2]) return 100
+        var i = 0
+        while (i < points.size - 2) {
+            val v0 = points[i]
+            val p0 = points[i + 1]
+            val v1 = points[i + 2]
+            val p1 = points[i + 3]
+            if (vbatMv in v0..v1) {
+                return p0 + (vbatMv - v0) * (p1 - p0) / (v1 - v0)
+            }
+            i += 2
+        }
+        return 100
+    }
+
+    private fun formatBatteryLabel(res: ByteArray): String {
+        // AC635N internal AD_CH_VBAT (0x0050000F) divider is VBAT / 4
+        val vbatMv = ((res[6].toInt() and 0xFF) or ((res[7].toInt() and 0xFF) shl 8)) * 4
+        val volts = "%.2f V".format(vbatMv / 1000f)
+        val pct = batteryPercentFromMv(vbatMv)
+        return "🔋 $pct% ($volts)"
+    }
+
     fun refreshModBattery() {
         viewModelScope.launch {
             val res = ble.queryModInfo0x82F0() ?: return@launch
             if (res.size >= 8) {
                 val bright = res[2].toInt() and 0xFF
                 if (bright in 1..100) _brightness.value = bright
-                // AC635N internal AD_CH_VBAT (0x0050000F) divider is VBAT / 4
-                val vbatMv = ((res[6].toInt() and 0xFF) or ((res[7].toInt() and 0xFF) shl 8)) * 4
-                val volts = "%.2f V".format(vbatMv / 1000f)
-                val pct = ((vbatMv - 3300) * 100 / 900).coerceIn(0, 100)
-                _batteryLabel.value = "🔋 $pct% ($volts)"
+                _batteryLabel.value = formatBatteryLabel(res)
             }
         }
     }
@@ -1661,10 +1701,7 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
                 val mode = res[4].toInt() and 0xFF
                 val flip = res[5].toInt() and 0xFF
                 val batStr = if (res.size >= 8) {
-                    val vbatMv = ((res[6].toInt() and 0xFF) or ((res[7].toInt() and 0xFF) shl 8)) * 4
-                    val volts = "%.2f V".format(vbatMv / 1000f)
-                    val pct = ((vbatMv - 3300) * 100 / 900).coerceIn(0, 100)
-                    val label = "🔋 $pct% ($volts)"
+                    val label = formatBatteryLabel(res)
                     _batteryLabel.value = label
                     " · $label"
                 } else ""
