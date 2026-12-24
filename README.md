@@ -22,7 +22,7 @@ Controlador Android de código abierto (`com.museovirtualnacional.orfanik`) para
 - [`android/`](android/): aplicación Android nativa (Kotlin + Jetpack Compose + Material 3).
 - [`store/`](store/): catálogo remoto de animaciones GIF (`catalog.json`) y paquetes de firmware (`firmware/index.json`).
 - [`firmware/`](firmware/): herramientas Python (`ac635n_ufw.py`, `build_firmware_store.py`) y parches C/ASM (`pi32v2`) para AC635N.
-- [`docs/`](docs/): documentación técnica del protocolo BLE, formato `YSTP01`, RCSP/JLOTA y arquitectura.
+- [`docs/`](docs/): documentación técnica del protocolo BLE, formato `YSTP01`, RCSP/JLOTA, RHXPlus y arquitectura.
 
 ## Créditos
 
