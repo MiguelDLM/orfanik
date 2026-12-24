@@ -50,24 +50,32 @@ fun LedMatrixPreview(
     pixels: IntArray,
     modifier: Modifier = Modifier,
     interactive: Boolean = false,
+    viewportX: Int = 0,
+    viewportY: Int = 0,
+    viewportW: Int = width,
+    viewportH: Int = height,
     onPixelTouched: ((x: Int, y: Int) -> Unit)? = null
 ) {
     val safeW = width.coerceAtLeast(1)
     val safeH = height.coerceAtLeast(1)
+    val winW = viewportW.coerceIn(1, safeW)
+    val winH = viewportH.coerceIn(1, safeH)
+    val startX = viewportX.coerceIn(0, safeW - winW)
+    val startY = viewportY.coerceIn(0, safeH - winH)
     val touchModifier = if (interactive && onPixelTouched != null) {
         Modifier
-            .pointerInput(safeW, safeH, onPixelTouched) {
+            .pointerInput(safeW, safeH, startX, startY, winW, winH, onPixelTouched) {
                 detectTapGestures { offset ->
-                    val x = ((offset.x / size.width) * safeW).toInt().coerceIn(0, safeW - 1)
-                    val y = ((offset.y / size.height) * safeH).toInt().coerceIn(0, safeH - 1)
-                    onPixelTouched(x, y)
+                    val localX = ((offset.x / size.width) * winW).toInt().coerceIn(0, winW - 1)
+                    val localY = ((offset.y / size.height) * winH).toInt().coerceIn(0, winH - 1)
+                    onPixelTouched(startX + localX, startY + localY)
                 }
             }
-            .pointerInput(safeW, safeH, onPixelTouched) {
+            .pointerInput(safeW, safeH, startX, startY, winW, winH, onPixelTouched) {
                 detectDragGestures { change, _ ->
-                    val x = ((change.position.x / size.width) * safeW).toInt().coerceIn(0, safeW - 1)
-                    val y = ((change.position.y / size.height) * safeH).toInt().coerceIn(0, safeH - 1)
-                    onPixelTouched(x, y)
+                    val localX = ((change.position.x / size.width) * winW).toInt().coerceIn(0, winW - 1)
+                    val localY = ((change.position.y / size.height) * winH).toInt().coerceIn(0, winH - 1)
+                    onPixelTouched(startX + localX, startY + localY)
                 }
             }
     } else {
@@ -85,22 +93,24 @@ fun LedMatrixPreview(
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(safeW.toFloat() / safeH.toFloat())
+                .aspectRatio(winW.toFloat() / winH.toFloat())
                 .then(touchModifier)
         ) {
-            val cellW = size.width / safeW
-            val cellH = size.height / safeH
+            val cellW = size.width / winW
+            val cellH = size.height / winH
             val radius = minOf(cellW, cellH) * 0.40f
             val glowRadius = minOf(cellW, cellH) * 0.56f
             val offLedColor = Color(0xFF161C27)
 
-            for (y in 0 until safeH) {
-                val cy = y * cellH + cellH / 2f
+            for (ly in 0 until winH) {
+                val y = startY + ly
+                val cy = ly * cellH + cellH / 2f
                 val rowOffset = y * safeW
-                for (x in 0 until safeW) {
+                for (lx in 0 until winW) {
+                    val x = startX + lx
                     val idx = rowOffset + x
                     val rgb = if (idx < pixels.size) pixels[idx] else 0
-                    val cx = x * cellW + cellW / 2f
+                    val cx = lx * cellW + cellW / 2f
                     if (rgb == 0) {
                         drawCircle(
                             color = offLedColor,

@@ -1012,6 +1012,54 @@
       "path": "gifs/rock_darkelement.gif",
       "author": "MiguelDLM",
       "v": 2
+    },
+    {
+      "id": "hd64_cyber_skull",
+      "title": "Cráneo Cyber HD",
+      "category": "Neón",
+      "width": 64,
+      "height": 64,
+      "badge": "💀",
+      "path": "gifs/hd64_cyber_skull.gif",
+      "author": "MiguelDLM",
+      "capCompatible": false,
+      "v": 1
+    },
+    {
+      "id": "hd64_arcade_galaga",
+      "title": "Galaga Retro HD",
+      "category": "Arcade NES",
+      "width": 64,
+      "height": 64,
+      "badge": "🚀",
+      "path": "gifs/hd64_arcade_galaga.gif",
+      "author": "MiguelDLM",
+      "capCompatible": false,
+      "v": 1
+    },
+    {
+      "id": "hd64_radar_matrix",
+      "title": "Radar Táctico HD",
+      "category": "Tech",
+      "width": 64,
+      "height": 64,
+      "badge": "📡",
+      "path": "gifs/hd64_radar_matrix.gif",
+      "author": "MiguelDLM",
+      "capCompatible": false,
+      "v": 1
+    },
+    {
+      "id": "hd64_neon_equalizer",
+      "title": "Ecualizador Fiesta HD",
+      "category": "Fiesta",
+      "width": 64,
+      "height": 64,
+      "badge": "🎛️",
+      "path": "gifs/hd64_neon_equalizer.gif",
+      "author": "MiguelDLM",
+      "capCompatible": false,
+      "v": 1
     }
   ]
 }

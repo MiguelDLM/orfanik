@@ -12,8 +12,10 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.openloy.led.ble.ConnectionState
+import com.openloy.led.ble.DiscoveredWifiPanel
 import com.openloy.led.ble.LedProtocolKind
 import com.openloy.led.ble.LoyBleManager
+import com.openloy.led.ble.RhxWifiClient
 import com.openloy.led.ble.ScannedLedDevice
 import com.openloy.led.protocol.DevInfo
 import com.openloy.led.protocol.GameId
@@ -24,6 +26,8 @@ import com.openloy.led.protocol.LoyProgramBuilder
 import com.openloy.led.protocol.LoyProtocol
 import com.openloy.led.protocol.LoyRxEvent
 import com.openloy.led.protocol.ParamDev
+import com.openloy.led.protocol.RhxProgramBuilder
+import com.openloy.led.protocol.RhxProtocol
 import com.openloy.led.protocol.TextScrollMode
 import com.openloy.led.protocol.YstpEncoder
 import com.openloy.led.ota.JlOtaManager
@@ -50,6 +54,10 @@ data class DeviceCapabilities(
     val supportsProgramSlots: Boolean,
     val supportsMirror: Boolean,
     val supportsRhythm: Boolean,
+    val supportsQrCode: Boolean,
+    val supportsAc635nFirmware: Boolean,
+    val supportsRhxWifiConfig: Boolean,
+    val supportsExtendedClocks: Boolean,
     val availableRotations: List<Int>
 )
 
@@ -57,6 +65,7 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefs = application.getSharedPreferences("open_loy_prefs", Context.MODE_PRIVATE)
     private val ble = LoyBleManager(application.applicationContext)
+    private val rhxWifi = RhxWifiClient()
     private val protocol = LoyProtocol()
     private val programBuilder = LoyProgramBuilder(protocol)
     private val storeRepo = StoreRepository(application.applicationContext)
@@ -97,10 +106,19 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
 
     val isScanning: StateFlow<Boolean> = ble.isScanning
     val devices: StateFlow<List<ScannedLedDevice>> = ble.devices
-    val connectionState: StateFlow<ConnectionState> = ble.connectionState
-    val connectedDeviceName: StateFlow<String?> = ble.connectedDeviceName
-    val connectedDeviceAddress: StateFlow<String?> = ble.connectedDeviceAddress
-    val protocolKind: StateFlow<LedProtocolKind> = ble.protocolKind
+    private val _wifiPanels = MutableStateFlow<List<DiscoveredWifiPanel>>(emptyList())
+    val wifiPanels: StateFlow<List<DiscoveredWifiPanel>> = _wifiPanels.asStateFlow()
+    private val _wifiScanning = MutableStateFlow(false)
+    val wifiScanning: StateFlow<Boolean> = _wifiScanning.asStateFlow()
+
+    private val _connectionState = MutableStateFlow(ConnectionState.DISCONNECTED)
+    val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
+    private val _connectedDeviceName = MutableStateFlow<String?>(null)
+    val connectedDeviceName: StateFlow<String?> = _connectedDeviceName.asStateFlow()
+    private val _connectedDeviceAddress = MutableStateFlow<String?>(null)
+    val connectedDeviceAddress: StateFlow<String?> = _connectedDeviceAddress.asStateFlow()
+    private val _protocolKind = MutableStateFlow(LedProtocolKind.UNKNOWN)
+    val protocolKind: StateFlow<LedProtocolKind> = _protocolKind.asStateFlow()
     val ipixelDeviceInfo: StateFlow<IPixelProtocol.IPixelDeviceInfo?> = ble.ipixelDeviceInfo
 
     private val _uploadProgress = MutableStateFlow<Float?>(null)
@@ -239,7 +257,29 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
+            rhxWifi.isConnected.collect { wifiOn ->
+                if (wifiOn) {
+                    val ip = rhxWifi.connectedIp.value ?: RhxProtocol.DEFAULT_AP_IP
+                    _connectionState.value = ConnectionState.READY
+                    _protocolKind.value = LedProtocolKind.RHXPLUS
+                    _connectedDeviceName.value = "Mochila RHXPlus"
+                    _connectedDeviceAddress.value = "$ip:${RhxProtocol.TCP_PORT}"
+                } else if (ble.connectionState.value == ConnectionState.DISCONNECTED) {
+                    _connectionState.value = ConnectionState.DISCONNECTED
+                    _protocolKind.value = LedProtocolKind.UNKNOWN
+                    _connectedDeviceName.value = null
+                    _connectedDeviceAddress.value = null
+                }
+            }
+        }
+        viewModelScope.launch {
             ble.connectionState.collect { state ->
+                if (!rhxWifi.isConnected.value) {
+                    _connectionState.value = state
+                    _protocolKind.value = if (state == ConnectionState.READY) ble.protocolKind.value else LedProtocolKind.UNKNOWN
+                    _connectedDeviceName.value = ble.connectedDeviceName.value
+                    _connectedDeviceAddress.value = ble.connectedDeviceAddress.value
+                }
                 if (state == ConnectionState.READY) {
                     manualDisconnect = false
                     reconnectJob?.cancel()
@@ -248,6 +288,7 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
                     val name = ble.connectedDeviceName.value
                     if (!addr.isNullOrBlank()) {
                         prefs.edit()
+                            .putString("last_device_type", "ble")
                             .putString("last_device_address", addr)
                             .putString("last_device_name", name ?: "Orfanik")
                             .apply()
@@ -255,14 +296,18 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     refreshDeviceInfo()
                     batteryPollJob?.cancel()
-                    batteryPollJob = viewModelScope.launch {
-                        kotlinx.coroutines.delay(600)
-                        while (ble.connectionState.value == ConnectionState.READY) {
-                            refreshModBattery()
-                            kotlinx.coroutines.delay(30_000)
+                    if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
+                        batteryPollJob = viewModelScope.launch {
+                            kotlinx.coroutines.delay(600)
+                            while (ble.connectionState.value == ConnectionState.READY &&
+                                ble.protocolKind.value == LedProtocolKind.IPIXEL
+                            ) {
+                                refreshModBattery()
+                                kotlinx.coroutines.delay(30_000)
+                            }
                         }
                     }
-                } else if (state == ConnectionState.DISCONNECTED) {
+                } else if (state == ConnectionState.DISCONNECTED && !rhxWifi.isConnected.value) {
                     batteryPollJob?.cancel()
                     batteryPollJob = null
                     stopActiveLoop()
@@ -384,21 +429,83 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
         prefs.edit().putString("saved_texts", updated.joinToString("\n")).apply()
     }
 
+    private fun isRhxActive(): Boolean =
+        rhxWifi.isConnected.value || _protocolKind.value == LedProtocolKind.RHXPLUS
+
     fun startScan() = ble.startScan()
     fun stopScan() = ble.stopScan()
+
+    fun scanRhxWifi() {
+        if (_wifiScanning.value) return
+        _wifiScanning.value = true
+        viewModelScope.launch {
+            val found = rhxWifi.discoverPanels()
+            _wifiPanels.value = found
+            _wifiScanning.value = false
+            notifyStatus(
+                if (found.isEmpty()) "No se encontraron mochilas RHXPlus por Wi-Fi"
+                else "${found.size} mochila(s) RHXPlus encontrada(s)"
+            )
+        }
+    }
+
+    fun connectRhxWifi(ip: String) {
+        val target = ip.trim().ifEmpty { RhxProtocol.DEFAULT_AP_IP }
+        manualDisconnect = false
+        reconnectJob?.cancel()
+        reconnectJob = null
+        stopActiveLoop()
+        ble.disconnect()
+        _connectionState.value = ConnectionState.CONNECTING
+        viewModelScope.launch {
+            val ok = rhxWifi.connect(target, RhxProtocol.TCP_PORT)
+            if (ok) {
+                prefs.edit()
+                    .putString("last_device_type", "rhx_wifi")
+                    .putString("last_wifi_ip", target)
+                    .putString("last_device_name", "Mochila RHXPlus")
+                    .apply()
+                _lastDeviceLabel.value = "Mochila RHXPlus ($target)"
+                _paramDev.value = ParamDev(64, 64)
+                resizeDrawCanvasIfNeeded(64, 64)
+                rhxWifi.sendFrame(RhxProtocol.readVersion())
+                rhxWifi.sendFrame(RhxProtocol.syncTime())
+                notifyStatus("Conectado a RHXPlus ($target:${RhxProtocol.TCP_PORT})")
+            } else {
+                _connectionState.value = ConnectionState.DISCONNECTED
+                _protocolKind.value = LedProtocolKind.UNKNOWN
+                notifyStatus("No se pudo conectar a $target:${RhxProtocol.TCP_PORT}")
+            }
+        }
+    }
+
+    fun setPreviewFormFactor(width: Int, height: Int) {
+        if (_connectionState.value != ConnectionState.DISCONNECTED) return
+        resizeDrawCanvasIfNeeded(width, height)
+        notifyStatus(if (height >= 32) "Vista previa: Mochila ${width}×${height}" else "Vista previa: Gorra ${width}×${height}")
+    }
+
     fun connect(device: ScannedLedDevice) {
         manualDisconnect = false
         reconnectJob?.cancel()
         reconnectJob = null
         stopActiveLoop()
+        rhxWifi.disconnect()
         ble.connect(device)
     }
+
     fun disconnect() {
         manualDisconnect = true
         reconnectJob?.cancel()
         reconnectJob = null
         stopActiveLoop()
+        rhxWifi.disconnect()
         ble.disconnect()
+        _connectionState.value = ConnectionState.DISCONNECTED
+        _protocolKind.value = LedProtocolKind.UNKNOWN
+        _connectedDeviceName.value = null
+        _connectedDeviceAddress.value = null
+        _paramDev.value = null
     }
 
     fun setAutoReconnect(enabled: Boolean) {
@@ -413,7 +520,12 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearSavedDevice() {
-        prefs.edit().remove("last_device_address").remove("last_device_name").apply()
+        prefs.edit()
+            .remove("last_device_type")
+            .remove("last_wifi_ip")
+            .remove("last_device_address")
+            .remove("last_device_name")
+            .apply()
         _lastDeviceLabel.value = null
         reconnectJob?.cancel()
         reconnectJob = null
@@ -421,9 +533,14 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
 
     fun tryAutoConnectIfNeeded() {
         if (!_autoReconnect.value || manualDisconnect) return
-        if (ble.connectionState.value != ConnectionState.DISCONNECTED) return
+        if (_connectionState.value != ConnectionState.DISCONNECTED) return
         val otaPhase = otaState.value.phase
         if (otaPhase != OtaPhase.IDLE && otaPhase != OtaPhase.DONE && otaPhase != OtaPhase.ERROR) return
+        if (prefs.getString("last_device_type", "ble") == "rhx_wifi") {
+            val ip = prefs.getString("last_wifi_ip", null) ?: return
+            connectRhxWifi(ip)
+            return
+        }
         val addr = prefs.getString("last_device_address", null) ?: return
         val name = prefs.getString("last_device_name", null)
         ble.connectByAddress(addr, name)
@@ -433,6 +550,9 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
         if (!_autoReconnect.value || manualDisconnect) return
         val otaPhase = otaState.value.phase
         if (otaPhase != OtaPhase.IDLE && otaPhase != OtaPhase.DONE && otaPhase != OtaPhase.ERROR) return
+        if (prefs.getString("last_device_type", "ble") == "rhx_wifi") {
+            return
+        }
         val addr = prefs.getString("last_device_address", null) ?: return
         val name = prefs.getString("last_device_name", null)
         if (reconnectJob?.isActive == true) return
@@ -441,10 +561,10 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
             for (d in delays) {
                 delay(d)
                 if (manualDisconnect || !_autoReconnect.value) break
-                if (ble.connectionState.value != ConnectionState.DISCONNECTED) break
+                if (_connectionState.value != ConnectionState.DISCONNECTED) break
                 ble.connectByAddress(addr, name)
                 delay(6000L)
-                if (ble.connectionState.value == ConnectionState.READY) break
+                if (_connectionState.value == ConnectionState.READY) break
             }
         }
     }
@@ -460,9 +580,12 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
 
     fun capabilitiesFor(kind: LedProtocolKind, w: Int, h: Int): DeviceCapabilities {
         val isLoy = kind == LedProtocolKind.LOY
+        val isIpixel = kind == LedProtocolKind.IPIXEL
+        val isRhx = kind == LedProtocolKind.RHXPLUS
         val isSquareOrTall = h >= 32
         val label = when {
-            kind == LedProtocolKind.UNKNOWN -> "Modo vista previa"
+            isRhx -> "Mochila RHXPlus (${w}×${h})"
+            kind == LedProtocolKind.UNKNOWN -> if (isSquareOrTall) "Vista previa Mochila (${w}×${h})" else "Vista previa Gorra (${w}×${h})"
             !isSquareOrTall && w >= h * 2 -> "Gorra / Banda LED (${w}×${h})"
             isSquareOrTall -> "Mochila / Panel LED (${w}×${h})"
             else -> "Pantalla LED (${w}×${h})"
@@ -470,9 +593,13 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
         return DeviceCapabilities(
             formFactorLabel = label,
             supportsHardwareGames = isLoy && isSquareOrTall,
-            supportsProgramSlots = isLoy || kind == LedProtocolKind.IPIXEL,
+            supportsProgramSlots = isLoy || isIpixel,
             supportsMirror = isLoy,
-            supportsRhythm = kind == LedProtocolKind.IPIXEL,
+            supportsRhythm = isIpixel,
+            supportsQrCode = minOf(w, h) >= 21,
+            supportsAc635nFirmware = isIpixel || (kind == LedProtocolKind.UNKNOWN && !isSquareOrTall),
+            supportsRhxWifiConfig = isRhx,
+            supportsExtendedClocks = isSquareOrTall,
             availableRotations = if (!isLoy && w > h) listOf(0, 180) else listOf(0, 90, 180, 270)
         )
     }
@@ -485,21 +612,80 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshDeviceInfo() {
-        if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
-            ble.sendFrames(listOf(IPixelProtocol.setTime(), IPixelProtocol.getDeviceVersion()), interFrameDelayMs = 80L)
+    private fun sendRhxCommand(frame: ByteArray) {
+        if (rhxWifi.isConnected.value) {
+            viewModelScope.launch { rhxWifi.sendFrame(frame) }
         } else {
-            ble.sendFrame(protocol.getDevInfoAll())
+            ble.sendFrame(frame)
+        }
+    }
+
+    private fun uploadRhxFrames(
+        frames: List<IntArray>,
+        width: Int,
+        height: Int,
+        delayMs: Int = 100,
+        statusMsg: String
+    ) {
+        _uploadProgress.value = 0f
+        liveLoopJob = viewModelScope.launch {
+            val fragments = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                val payload = RhxProgramBuilder.buildProgramPayload(frames, width, height, delayMs)
+                RhxProtocol.fragmentPayload(payload)
+            }
+            val ok = if (rhxWifi.isConnected.value) {
+                rhxWifi.sendFragmentsWithAck(fragments) { sent, total ->
+                    _uploadProgress.value = sent.toFloat() / total.toFloat()
+                }
+            } else {
+                ble.sendRhxFragmentsWithAck(fragments) { sent, total ->
+                    _uploadProgress.value = sent.toFloat() / total.toFloat()
+                }
+            }
+            _uploadProgress.value = null
+            notifyStatus(if (ok) statusMsg else "Error enviando trama RHXPlus")
+        }
+    }
+
+    fun changeRhxWifiSsid(ssid: String) {
+        val clean = ssid.trim()
+        if (clean.isEmpty() || clean.length > 24) {
+            notifyStatus("SSID inválido (1–24 caracteres)")
+            return
+        }
+        sendRhxCommand(RhxProtocol.changeWiFiName(clean))
+        notifyStatus("Solicitud de cambio de SSID enviada")
+    }
+
+    fun changeRhxWifiPassword(pwd: String) {
+        if (pwd.length !in 6..16) {
+            notifyStatus("La contraseña Wi-Fi debe tener entre 6 y 16 caracteres")
+            return
+        }
+        sendRhxCommand(RhxProtocol.setWiFiAccessPwd(pwd))
+        notifyStatus("Solicitud de cambio de contraseña Wi-Fi enviada")
+    }
+
+    fun refreshDeviceInfo() {
+        when {
+            isRhxActive() -> {
+                sendRhxCommand(RhxProtocol.readVersion())
+                sendRhxCommand(RhxProtocol.readSetting())
+            }
+            ble.protocolKind.value == LedProtocolKind.IPIXEL -> {
+                ble.sendFrames(listOf(IPixelProtocol.setTime(), IPixelProtocol.getDeviceVersion()), interFrameDelayMs = 80L)
+            }
+            else -> ble.sendFrame(protocol.getDevInfoAll())
         }
     }
 
     fun setPower(on: Boolean) {
         stopActiveLoop()
         _isPowerOn.value = on
-        if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
-            ble.sendFrame(IPixelProtocol.setPower(on))
-        } else {
-            ble.sendFrame(protocol.setPower(on))
+        when {
+            isRhxActive() -> sendRhxCommand(if (on) RhxProtocol.powerOn() else RhxProtocol.powerOff())
+            ble.protocolKind.value == LedProtocolKind.IPIXEL -> ble.sendFrame(IPixelProtocol.setPower(on))
+            else -> ble.sendFrame(protocol.setPower(on))
         }
     }
 
@@ -513,11 +699,13 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
             val waitMs = 45L - (now - lastBrightnessSentAtMs)
             if (waitMs > 0) delay(waitMs)
             lastBrightnessSentAtMs = android.os.SystemClock.elapsedRealtime()
-            if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
-                ble.sendFrame(IPixelProtocol.setBrightness(clamped))
-            } else {
-                val loyLvl = ((clamped * 15 + 50) / 100).coerceIn(1, 15)
-                ble.sendFrame(protocol.setLight(loyLvl))
+            when {
+                isRhxActive() -> sendRhxCommand(RhxProtocol.setBrightness(clamped))
+                ble.protocolKind.value == LedProtocolKind.IPIXEL -> ble.sendFrame(IPixelProtocol.setBrightness(clamped))
+                else -> {
+                    val loyLvl = ((clamped * 15 + 50) / 100).coerceIn(1, 15)
+                    ble.sendFrame(protocol.setLight(loyLvl))
+                }
             }
         }
     }
@@ -525,25 +713,25 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
     fun setRotation(degrees: Int) {
         val normalized = ((degrees % 360) + 360) % 360
         _rotation.value = normalized
-        if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
-            ble.sendFrame(IPixelProtocol.setUpsideDown(normalized == 180))
-        } else {
-            ble.sendFrame(protocol.setRotate(normalized))
+        when {
+            isRhxActive() -> notifyStatus("Rotación en RHXPlus aplicada al reenviar contenido")
+            ble.protocolKind.value == LedProtocolKind.IPIXEL -> ble.sendFrame(IPixelProtocol.setUpsideDown(normalized == 180))
+            else -> ble.sendFrame(protocol.setRotate(normalized))
         }
     }
 
     fun setMirror(enabled: Boolean) {
         _mirror.value = enabled
-        if (ble.protocolKind.value != LedProtocolKind.IPIXEL) {
+        if (ble.protocolKind.value == LedProtocolKind.LOY) {
             ble.sendFrame(protocol.setMirror(enabled))
         }
     }
 
     fun syncClock() {
-        if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
-            ble.sendFrame(IPixelProtocol.setTime())
-        } else {
-            ble.sendFrame(protocol.setSync(0))
+        when {
+            isRhxActive() -> sendRhxCommand(RhxProtocol.syncTime())
+            ble.protocolKind.value == LedProtocolKind.IPIXEL -> ble.sendFrame(IPixelProtocol.setTime())
+            else -> ble.sendFrame(protocol.setSync(0))
         }
         notifyStatus("Hora sincronizada")
     }
@@ -741,7 +929,15 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
         val h = panelHeight()
         _activeAnimationId.value = preset.id
 
-        if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
+        if (isRhxActive()) {
+            val frameDelayMs = (1000 / preset.fps.coerceAtLeast(1)).coerceIn(50, 350)
+            val frames = (0 until preset.frameCount).map { idx ->
+                val base = preset.renderFrame(idx, w, h)
+                val withFx = PixelLibrary.applyEffectModifier(base, w, h, effect, idx)
+                PixelLibrary.applyBorderFrame(withFx, w, h, border, idx)
+            }
+            uploadRhxFrames(frames, w, h, frameDelayMs, "Animación RHXPlus: ${preset.name}")
+        } else if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
             val frameDelayMs = (1000 / preset.fps.coerceAtLeast(1)).coerceIn(50, 350)
             val gifFrames = (0 until preset.frameCount).map { idx ->
                 val base = preset.renderFrame(idx, w, h)
@@ -978,7 +1174,9 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun sendFullPixels(pixels: IntArray, w: Int, h: Int) {
-        if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
+        if (isRhxActive()) {
+            uploadRhxFrames(listOf(pixels), w, h, 100, "Imagen enviada a RHXPlus")
+        } else if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
             val quantized = PixelLibrary.quantizeForBatch(pixels)
             val packets = IPixelProtocol.buildFrameBatchPackets(
                 pixels = quantized,
@@ -1113,7 +1311,12 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
 
     fun showSolidColor(colorRgb: Int) {
         stopActiveLoop()
-        if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
+        if (isRhxActive()) {
+            val w = panelWidth()
+            val h = panelHeight()
+            val filled = IntArray(w * h) { colorRgb }
+            uploadRhxFrames(listOf(filled), w, h, 100, "Color enviado a RHXPlus")
+        } else if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
             val w = panelWidth()
             val h = panelHeight()
             val filled = IntArray(w * h) { colorRgb }
@@ -1133,6 +1336,11 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
         applyGamma: Boolean = true
     ) {
         stopActiveLoop()
+        if (isRhxActive()) {
+            val rgb = MediaUtils.bitmapToRgbArray(bitmap)
+            uploadRhxFrames(listOf(rgb), bitmap.width, bitmap.height, 100, "Imagen enviada a RHXPlus")
+            return
+        }
         if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
             val w = bitmap.width
             val h = bitmap.height
@@ -1162,6 +1370,21 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
 
     fun sendRawGif(gifBytes: ByteArray, idPro: Int = 1, saveToFlash: Boolean = false) {
         stopActiveLoop()
+        if (isRhxActive()) {
+            val w = panelWidth()
+            val h = panelHeight()
+            liveLoopJob = viewModelScope.launch {
+                val frames = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                    storeRepo.decodeGifFrames(gifBytes, w, h)
+                }
+                if (frames.isNotEmpty()) {
+                    uploadRhxFrames(frames, w, h, 100, "GIF enviado a RHXPlus")
+                } else {
+                    notifyStatus("No se pudo decodificar el GIF")
+                }
+            }
+            return
+        }
         if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
             val w = panelWidth()
             val h = panelHeight()
@@ -1212,6 +1435,23 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
         val w = panelWidth()
         val h = panelHeight()
 
+        if (isRhxActive()) {
+            val (stripW, strip) = PixelLibrary.renderTextStrip(
+                text = text,
+                height = h,
+                font = font,
+                colorRgb = colorRgb,
+                bgColorRgb = bgColorRgb,
+                endColorRgb = endColorRgb
+            )
+            val bmp = PixelLibrary.pixelsToBitmap(strip, stripW.coerceAtLeast(1), h)
+            val scaled = MediaUtils.scaleCenterFit(bmp, w, h)
+            val frame = MediaUtils.bitmapToRgbArray(scaled)
+            val withFx = PixelLibrary.applyEffectModifier(frame, w, h, effect, 0)
+            val withBorder = PixelLibrary.applyBorderFrame(withFx, w, h, border, 0)
+            uploadRhxFrames(listOf(withBorder), w, h, 100, "Texto enviado a RHXPlus")
+            return
+        }
         if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
             val isBasicHardwareMode = border == LedBorderStyle.NONE &&
                 effect == LedEffectModifier.NONE &&
@@ -1500,7 +1740,21 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             _storeCachedIds.value = storeRepo.cachedIds()
-            if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
+            if (isRhxActive()) {
+                val frames = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                    storeRepo.decodeGifFrames(rawGif, w, h).mapIndexed { idx, base ->
+                        val withFx = PixelLibrary.applyEffectModifier(base, w, h, effect, idx)
+                        PixelLibrary.applyBorderFrame(withFx, w, h, border, idx)
+                    }
+                }
+                if (frames.isNotEmpty()) {
+                    uploadRhxFrames(frames, w, h, 100, "Store enviado a RHXPlus: ${item.title}")
+                } else {
+                    _uploadProgress.value = null
+                    _activeAnimationId.value = null
+                    notifyStatus("No se pudo decodificar ${item.title}")
+                }
+            } else if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
                 val prepared = kotlinx.coroutines.withContext(Dispatchers.Default) {
                     storeRepo.prepareGifForPanel(rawGif, w, h, effect, border)
                 }
@@ -1849,6 +2103,7 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
         stopActiveLoop()
         otaManager.reset()
+        rhxWifi.disconnect()
         ble.disconnect()
     }
 }

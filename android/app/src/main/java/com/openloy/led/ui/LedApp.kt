@@ -196,6 +196,14 @@ fun LedApp(
         viewModel.capabilitiesFor(protocolKind, width, height)
     }
     var pendingAssignSlot by remember { mutableStateOf<Int?>(null) }
+    val visibleTabs = remember(capabilities.supportsAc635nFirmware) {
+        MainTab.entries.filter { it != MainTab.FIRMWARE || capabilities.supportsAc635nFirmware }
+    }
+    LaunchedEffect(capabilities.supportsAc635nFirmware) {
+        if (currentTab == MainTab.FIRMWARE && !capabilities.supportsAc635nFirmware) {
+            currentTab = MainTab.HOME
+        }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -226,7 +234,7 @@ fun LedApp(
         },
         bottomBar = {
             NavigationBar(containerColor = LedSurface) {
-                MainTab.entries.forEach { tab ->
+                visibleTabs.forEach { tab ->
                     NavigationBarItem(
                         selected = currentTab == tab,
                         onClick = { currentTab = tab },
@@ -1441,12 +1449,13 @@ private fun GalleryScreen(
                         }
                     }
                 } else {
-                    val filtered = remember(selectedCategory) {
-                        when (selectedCategory) {
+                    val filtered = remember(selectedCategory, height) {
+                        val base = when (selectedCategory) {
                             AnimationCategory.ALL -> PixelLibrary.ANIMATIONS + PixelLibrary.EYE_PRESETS
                             AnimationCategory.EYES -> PixelLibrary.EYE_PRESETS
                             else -> PixelLibrary.ANIMATIONS.filter { it.category == selectedCategory }
                         }
+                        base.filter { height >= it.minHeight }
                     }
 
                     PresetGrid(
@@ -1480,8 +1489,12 @@ private fun GalleryScreen(
             }
 
             GallerySection.STORE -> {
-                val storeCategories = remember(storeItems) {
-                    listOf("Todas") + storeItems.map { it.category }.distinct().sorted()
+                var storeResFilter by remember { mutableStateOf("Todas") }
+                val compatibleStore = remember(storeItems, width, height) {
+                    storeItems.filter { it.isCompatibleWith(width, height) }
+                }
+                val storeCategories = remember(compatibleStore) {
+                    listOf("Todas") + compatibleStore.map { it.category }.distinct().sorted()
                 }
 
                 Row(
@@ -1492,7 +1505,7 @@ private fun GalleryScreen(
                     OutlinedTextField(
                         value = storeQuery,
                         onValueChange = { storeQuery = it },
-                        placeholder = { Text("Buscar en ${storeItems.size} animaciones...", fontSize = 13.sp) },
+                        placeholder = { Text("Buscar en ${compatibleStore.size} animaciones...", fontSize = 13.sp) },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
@@ -1503,6 +1516,29 @@ private fun GalleryScreen(
                         modifier = Modifier.size(48.dp)
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = "Actualizar catálogo")
+                    }
+                }
+
+                if (height >= 32) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf("Todas", "64×64 HD", "32×16").forEach { resOpt ->
+                            val sel = storeResFilter == resOpt
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (sel) MaterialTheme.colorScheme.primaryContainer else LedSurfaceElevated)
+                                    .border(1.dp, if (sel) LedCyan else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                    .clickable { storeResFilter = resOpt }
+                                    .padding(vertical = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(resOpt, fontSize = 11.sp, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
+                            }
+                        }
                     }
                 }
 
@@ -1519,10 +1555,16 @@ private fun GalleryScreen(
                     }
                 }
 
-                val filteredStore = remember(storeItems, storeCategory, storeQuery) {
-                    storeItems.filter { item ->
-                        (storeCategory == "Todas" || item.category == storeCategory) &&
-                            (storeQuery.isBlank() || item.title.contains(storeQuery, ignoreCase = true))
+                val filteredStore = remember(compatibleStore, storeCategory, storeQuery, storeResFilter, height) {
+                    compatibleStore.filter { item ->
+                        val matchesCat = storeCategory == "Todas" || item.category == storeCategory
+                        val matchesQuery = storeQuery.isBlank() || item.title.contains(storeQuery, ignoreCase = true)
+                        val matchesRes = when {
+                            height < 32 || storeResFilter == "Todas" -> true
+                            storeResFilter == "64×64 HD" -> item.height >= 32
+                            else -> item.height < 32
+                        }
+                        matchesCat && matchesQuery && matchesRes
                     }
                 }
 
@@ -1676,39 +1718,41 @@ private fun GalleryScreen(
                     }
                 }
 
-                SectionCard("Código QR en pantalla") {
-                    OutlinedTextField(
-                        value = qrContent,
-                        onValueChange = { qrContent = it },
-                        label = { Text("URL o texto del QR") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Button(
-                            onClick = { qrPreview = viewModel.sendQrCode(qrContent, idPro = programSlot) },
-                            modifier = Modifier.weight(1f)
+                if (capabilities.supportsQrCode) {
+                    SectionCard("Código QR en pantalla") {
+                        OutlinedTextField(
+                            value = qrContent,
+                            onValueChange = { qrContent = it },
+                            label = { Text("URL o texto del QR") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Generar y enviar")
-                        }
-                        qrPreview?.let { bmp ->
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = "QR",
-                                contentScale = ContentScale.Fit,
-                                filterQuality = FilterQuality.None,
-                                modifier = Modifier
-                                    .size(56.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(Color.Black)
-                            )
+                            Button(
+                                onClick = { qrPreview = viewModel.sendQrCode(qrContent, idPro = programSlot) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Generar y enviar")
+                            }
+                            qrPreview?.let { bmp ->
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "QR",
+                                    contentScale = ContentScale.Fit,
+                                    filterQuality = FilterQuality.None,
+                                    modifier = Modifier
+                                        .size(56.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color.Black)
+                                )
+                            }
                         }
                     }
                 }
@@ -2162,6 +2206,16 @@ private fun DrawStudioScreen(viewModel: LedViewModel) {
     var selectedColor by remember { mutableIntStateOf(0x00E5FF) }
     var activeTool by remember { mutableStateOf(DrawTool.PEN) }
     var mirrorSymmetry by remember { mutableStateOf(false) }
+    var zoomLevel by remember { mutableIntStateOf(1) }
+    var viewX by remember { mutableIntStateOf(0) }
+    var viewY by remember { mutableIntStateOf(0) }
+
+    val supportsZoom = gridW >= 64 || gridH >= 64
+    val effectiveZoom = if (supportsZoom) zoomLevel else 1
+    val winW = (gridW / effectiveZoom).coerceAtLeast(8)
+    val winH = (gridH / effectiveZoom).coerceAtLeast(8)
+    val clampedX = viewX.coerceIn(0, (gridW - winW).coerceAtLeast(0))
+    val clampedY = viewY.coerceIn(0, (gridH - winH).coerceAtLeast(0))
 
     Column(
         modifier = Modifier
@@ -2169,11 +2223,63 @@ private fun DrawStudioScreen(viewModel: LedViewModel) {
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (supportsZoom) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf(1 to "1× (${gridW}×${gridH})", 2 to "2×", 4 to "4×").forEach { (z, label) ->
+                    val sel = zoomLevel == z
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (sel) MaterialTheme.colorScheme.primaryContainer else LedSurfaceElevated)
+                            .border(1.dp, if (sel) LedCyan else MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
+                            .clickable {
+                                zoomLevel = z
+                                if (z == 1) { viewX = 0; viewY = 0 }
+                            }
+                            .padding(vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(label, fontSize = 11.sp, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
+                    }
+                }
+                if (effectiveZoom > 1) {
+                    LedMatrixPreview(
+                        width = gridW,
+                        height = gridH,
+                        pixels = pixels,
+                        modifier = Modifier.size(56.dp)
+                    )
+                }
+            }
+            if (effectiveZoom > 1) {
+                val stepX = (winW / 2).coerceAtLeast(1)
+                val stepY = (winH / 2).coerceAtLeast(1)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilledTonalButton(onClick = { viewX = (clampedX - stepX).coerceAtLeast(0) }, modifier = Modifier.weight(1f)) { Text("←") }
+                    FilledTonalButton(onClick = { viewY = (clampedY - stepY).coerceAtLeast(0) }, modifier = Modifier.weight(1f)) { Text("↑") }
+                    FilledTonalButton(onClick = { viewY = (clampedY + stepY).coerceAtMost((gridH - winH).coerceAtLeast(0)) }, modifier = Modifier.weight(1f)) { Text("↓") }
+                    FilledTonalButton(onClick = { viewX = (clampedX + stepX).coerceAtMost((gridW - winW).coerceAtLeast(0)) }, modifier = Modifier.weight(1f)) { Text("→") }
+                }
+            }
+        }
+
         LedMatrixPreview(
             width = gridW,
             height = gridH,
             pixels = pixels,
             interactive = true,
+            viewportX = clampedX,
+            viewportY = clampedY,
+            viewportW = winW,
+            viewportH = winH,
             onPixelTouched = { x, y ->
                 when (activeTool) {
                     DrawTool.PEN -> viewModel.setDrawPixel(x, y, selectedColor, mirrorX = mirrorSymmetry)
@@ -2443,6 +2549,42 @@ private fun ExtrasScreen(
                         blueScore = 0
                         viewModel.showScoreboard(0, 0)
                     }) { Text("0") }
+                }
+            }
+        }
+
+        if (capabilities.supportsRhxWifiConfig) {
+            var rhxSsid by remember { mutableStateOf("") }
+            var rhxPwd by remember { mutableStateOf("") }
+            SectionCard("Wi-Fi y Seguridad RHXPlus") {
+                OutlinedTextField(
+                    value = rhxSsid,
+                    onValueChange = { if (it.length <= 24) rhxSsid = it },
+                    label = { Text("Nuevo nombre Wi-Fi (SSID)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                FilledTonalButton(
+                    onClick = { viewModel.changeRhxWifiSsid(rhxSsid) },
+                    enabled = rhxSsid.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Cambiar SSID")
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                OutlinedTextField(
+                    value = rhxPwd,
+                    onValueChange = { if (it.length <= 16) rhxPwd = it },
+                    label = { Text("Nueva contraseña Wi-Fi (6–16 caracteres)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                FilledTonalButton(
+                    onClick = { viewModel.changeRhxWifiPassword(rhxPwd) },
+                    enabled = rhxPwd.length in 6..16,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Cambiar contraseña Wi-Fi")
                 }
             }
         }
@@ -2901,15 +3043,87 @@ private fun DevicePickerSheet(
     val connectedName by viewModel.connectedDeviceName.collectAsState()
     val autoReconnect by viewModel.autoReconnect.collectAsState()
     val lastDeviceLabel by viewModel.lastDeviceLabel.collectAsState()
+    val wifiPanels by viewModel.wifiPanels.collectAsState()
+    val wifiScanning by viewModel.wifiScanning.collectAsState()
+    val previewW by viewModel.drawWidth.collectAsState()
+    val previewH by viewModel.drawHeight.collectAsState()
+    var manualWifiIp by remember { mutableStateOf(com.openloy.led.protocol.RhxProtocol.DEFAULT_AP_IP) }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
             .padding(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("Conectar pantalla LED", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+
+        if (connectionState == ConnectionState.DISCONNECTED) {
+            SectionCard("Perfil de vista previa") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val isCap = previewH < 32
+                    FilledTonalButton(
+                        onClick = { viewModel.setPreviewFormFactor(32, 16) },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = if (isCap) LedCyan.copy(alpha = 0.25f) else LedSurfaceElevated
+                        )
+                    ) { Text("Gorra 32×16", fontSize = 12.sp) }
+                    FilledTonalButton(
+                        onClick = { viewModel.setPreviewFormFactor(64, 64) },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = if (!isCap) LedCyan.copy(alpha = 0.25f) else LedSurfaceElevated
+                        )
+                    ) { Text("Mochila 64×64", fontSize = 12.sp) }
+                }
+            }
+        }
+
+        SectionCard("Mochila RHXPlus por Wi-Fi (TCP 25622)") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = manualWifiIp,
+                    onValueChange = { manualWifiIp = it },
+                    label = { Text("IP de la mochila") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                Button(onClick = {
+                    viewModel.connectRhxWifi(manualWifiIp)
+                    onConnectedClose()
+                }) { Text("Conectar") }
+            }
+            FilledTonalButton(
+                onClick = { viewModel.scanRhxWifi() },
+                enabled = !wifiScanning,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(if (wifiScanning) "Buscando en Wi-Fi…" else "Buscar en Wi-Fi")
+            }
+            wifiPanels.forEach { panel ->
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            viewModel.connectRhxWifi(panel.ip)
+                            onConnectedClose()
+                        },
+                    colors = CardDefaults.cardColors(containerColor = LedSurfaceElevated)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(panel.label, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text("TCP 25622", fontSize = 11.sp, color = LedCyan)
+                    }
+                }
+            }
+        }
 
         Card(colors = CardDefaults.cardColors(containerColor = LedSurfaceElevated)) {
             Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

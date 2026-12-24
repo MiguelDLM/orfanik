@@ -25,8 +25,16 @@ data class StoreItem(
     val badge: String,
     val url: String,
     val author: String = "",
-    val version: Int = 1
-)
+    val version: Int = 1,
+    val minWidth: Int = 16,
+    val minHeight: Int = if (height >= 32) 32 else 16,
+    val capCompatible: Boolean = height <= 16
+) {
+    fun isCompatibleWith(panelW: Int, panelH: Int): Boolean {
+        if (panelH < 32 && !capCompatible) return false
+        return panelW >= minWidth && panelH >= minHeight
+    }
+}
 
 class StoreRepository(private val context: Context) {
 
@@ -55,17 +63,25 @@ class StoreRepository(private val context: Context) {
                 } else {
                     baseUrl + path.trimStart('/')
                 }
+                val itemW = (extractJsonInt(objText, "width") ?: 32).coerceAtLeast(1)
+                val itemH = (extractJsonInt(objText, "height") ?: 16).coerceAtLeast(1)
+                val minW = (extractJsonInt(objText, "minWidth") ?: 16).coerceAtLeast(1)
+                val minH = (extractJsonInt(objText, "minHeight") ?: if (itemH >= 32) 32 else 16).coerceAtLeast(1)
+                val capCompat = extractJsonBoolean(objText, "capCompatible") ?: (itemH <= 16)
                 out.add(
                     StoreItem(
                         id = id,
                         title = title,
                         category = extractJsonString(objText, "category") ?: "General",
-                        width = (extractJsonInt(objText, "width") ?: 32).coerceAtLeast(1),
-                        height = (extractJsonInt(objText, "height") ?: 16).coerceAtLeast(1),
+                        width = itemW,
+                        height = itemH,
                         badge = extractJsonString(objText, "badge") ?: "✨",
                         url = fullUrl,
                         author = extractJsonString(objText, "author") ?: "",
-                        version = (extractJsonInt(objText, "v") ?: 1).coerceAtLeast(1)
+                        version = (extractJsonInt(objText, "v") ?: 1).coerceAtLeast(1),
+                        minWidth = minW,
+                        minHeight = minH,
+                        capCompatible = capCompat
                     )
                 )
             }
@@ -135,6 +151,12 @@ class StoreRepository(private val context: Context) {
         private fun extractJsonInt(obj: String, key: String): Int? {
             val m = Regex("\"${Regex.escape(key)}\"\\s*:\\s*(\\d+)").find(obj) ?: return null
             return m.groupValues[1].toIntOrNull()
+        }
+
+        private fun extractJsonBoolean(obj: String, key: String): Boolean? {
+            val m = Regex("\"${Regex.escape(key)}\"\\s*:\\s*(true|false)", RegexOption.IGNORE_CASE).find(obj)
+                ?: return null
+            return m.groupValues[1].equals("true", ignoreCase = true)
         }
 
         fun gifDimensions(gifBytes: ByteArray): Pair<Int, Int>? {

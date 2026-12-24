@@ -31,10 +31,24 @@ object MediaUtils {
         val canvas = Canvas(out)
         canvas.drawColor(Color.BLACK)
 
-        val scale = minOf(targetW.toFloat() / src.width, targetH.toFloat() / src.height)
-        val drawW = (src.width * scale).toInt().coerceAtLeast(1)
-        val drawH = (src.height * scale).toInt().coerceAtLeast(1)
-        val resized = Bitmap.createScaledBitmap(src, drawW, drawH, true)
+        val isPixelArtUpscale = targetW >= src.width &&
+            targetH >= src.height &&
+            (src.width <= 32 || src.height <= 32)
+        val drawW: Int
+        val drawH: Int
+        val filter: Boolean
+        if (isPixelArtUpscale) {
+            val intScale = minOf(targetW / src.width, targetH / src.height).coerceAtLeast(1)
+            drawW = (src.width * intScale).coerceAtLeast(1)
+            drawH = (src.height * intScale).coerceAtLeast(1)
+            filter = false
+        } else {
+            val scale = minOf(targetW.toFloat() / src.width, targetH.toFloat() / src.height)
+            drawW = (src.width * scale).toInt().coerceAtLeast(1)
+            drawH = (src.height * scale).toInt().coerceAtLeast(1)
+            filter = true
+        }
+        val resized = Bitmap.createScaledBitmap(src, drawW, drawH, filter)
         val left = (targetW - drawW) / 2f
         val top = (targetH - drawH) / 2f
         canvas.drawBitmap(resized, left, top, null)

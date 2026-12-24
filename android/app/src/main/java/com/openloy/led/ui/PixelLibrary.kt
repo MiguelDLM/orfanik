@@ -71,6 +71,7 @@ data class LedAnimationPreset(
     val category: AnimationCategory,
     val fps: Int,
     val frameCount: Int,
+    val minHeight: Int = 16,
     val renderFrame: (frameIndex: Int, width: Int, height: Int) -> IntArray
 )
 
@@ -1050,6 +1051,96 @@ object PixelLibrary {
                 val py = (cy + sin(a) * radius).roundToInt()
                 if (px in 0 until w && py in 0 until h) {
                     out[py * w + px] = if (burst == 0) 0xFFFFFF else color
+                }
+            }
+            out
+        },
+        LedAnimationPreset("cyber_portal_hd", "Portal Ciberpunk HD", "🌀", AnimationCategory.KINETIC, fps = 8, frameCount = 16, minHeight = 32) { frame, w, h ->
+            val out = IntArray(w * h)
+            val cx = (w - 1) / 2.0
+            val cy = (h - 1) / 2.0
+            val maxR = minOf(w, h) / 2.0
+            val phase = frame * (Math.PI / 8.0)
+            for (y in 0 until h) {
+                for (x in 0 until w) {
+                    val dx = x - cx
+                    val dy = y - cy
+                    val r = sqrt(dx * dx + dy * dy)
+                    if (r <= maxR) {
+                        val a = atan2(dy, dx)
+                        val wave = sin(r * 0.45 - phase * 2.0) + cos(a * 4.0 + phase)
+                        if (wave > 0.35) {
+                            val hue = (((a + Math.PI) / (2.0 * Math.PI)) * 360.0 + frame * 22.0) % 360.0
+                            out[y * w + x] = hsvToRgb(hue.toFloat(), 0.95f, ((r / maxR).toFloat()).coerceIn(0.3f, 1f))
+                        }
+                    }
+                }
+            }
+            out
+        },
+        LedAnimationPreset("mandala_neon_hd", "Mandala Neón 64", "💠", AnimationCategory.NEON, fps = 6, frameCount = 16, minHeight = 32) { frame, w, h ->
+            val out = IntArray(w * h)
+            val cx = (w - 1) / 2.0
+            val cy = (h - 1) / 2.0
+            val angle = frame * (Math.PI / 8.0)
+            val maxR = minOf(w, h) * 0.46
+            for (ring in 0..3) {
+                val r = maxR * (0.3 + ring * 0.23)
+                val color = RAINBOW_8[(ring * 2 + frame / 2) % RAINBOW_8.size]
+                val sides = if (ring % 2 == 0) 6 else 8
+                drawRotatedPolygon(out, w, h, cx, cy, r, sides = sides, star = ring == 2, angle = angle * if (ring % 2 == 0) 1 else -1, color = color)
+            }
+            out
+        },
+        LedAnimationPreset("radar_tactical_hd", "Radar Táctico 64", "📡", AnimationCategory.RETRO, fps = 8, frameCount = 16, minHeight = 32) { frame, w, h ->
+            val out = IntArray(w * h)
+            val cx = (w - 1) / 2.0
+            val cy = (h - 1) / 2.0
+            val maxR = minOf(w, h) / 2.0 - 1.0
+            val sweep = frame * (2.0 * Math.PI / 16.0)
+            for (y in 0 until h) {
+                for (x in 0 until w) {
+                    val dx = x - cx
+                    val dy = y - cy
+                    val r = sqrt(dx * dx + dy * dy)
+                    if (r > maxR) continue
+                    val onRing = abs(r - maxR) < 0.8 || abs(r - maxR * 0.66) < 0.6 || abs(r - maxR * 0.33) < 0.6
+                    val onAxis = abs(dx) < 0.5 || abs(dy) < 0.5
+                    var diff = (atan2(dy, dx) - sweep) % (2.0 * Math.PI)
+                    if (diff < 0) diff += 2.0 * Math.PI
+                    when {
+                        diff < 0.14 -> out[y * w + x] = 0x76FF03
+                        diff < 0.9 -> out[y * w + x] = if (onRing) 0x00C853 else 0x004D20
+                        onRing -> out[y * w + x] = 0x003D18
+                        onAxis -> out[y * w + x] = 0x002410
+                    }
+                }
+            }
+            // Blips
+            val bx = (cx + maxR * 0.55 * cos(1.1)).roundToInt()
+            val by = (cy + maxR * 0.55 * sin(1.1)).roundToInt()
+            if (bx in 0 until w && by in 0 until h) out[by * w + bx] = 0xFF1744
+            out
+        },
+        LedAnimationPreset("equalizer_spectrum_hd", "Matriz Espectral HD", "🎛️", AnimationCategory.NEON, fps = 8, frameCount = 16, minHeight = 32) { frame, w, h ->
+            val out = IntArray(w * h)
+            val cols = 16
+            val colW = (w / cols).coerceAtLeast(1)
+            for (c in 0 until cols) {
+                val lvl = ((sin(frame * 0.65 + c * 0.85) * 0.5 + 0.5) * (h - 2)).roundToInt().coerceIn(2, h - 1)
+                val x0 = c * colW
+                for (y in (h - lvl) until h) {
+                    val ratio = (h - y).toFloat() / h.toFloat()
+                    val color = when {
+                        ratio > 0.78f -> 0xFF1744
+                        ratio > 0.50f -> 0xFFEA00
+                        else -> 0x00E5FF
+                    }
+                    if ((h - y) % 2 == 0) continue
+                    for (dx in 0 until (colW - 1).coerceAtLeast(1)) {
+                        val px = x0 + dx
+                        if (px in 0 until w) out[y * w + px] = color
+                    }
                 }
             }
             out

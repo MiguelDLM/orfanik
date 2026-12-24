@@ -23,6 +23,9 @@ import com.openloy.led.protocol.IPixelUuids
 import com.openloy.led.protocol.LoyAckParser
 import com.openloy.led.protocol.LoyRxEvent
 import com.openloy.led.protocol.LoyUuids
+import com.openloy.led.protocol.RhxAckParser
+import com.openloy.led.protocol.RhxProtocol
+import com.openloy.led.protocol.RhxRxEvent
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -57,7 +60,8 @@ enum class ConnectionState {
 enum class LedProtocolKind(val label: String) {
     UNKNOWN("Desconocido"),
     LOY("LOY (FFF0)"),
-    IPIXEL("iPixel (00FA)")
+    IPIXEL("iPixel (00FA)"),
+    RHXPLUS("RHXPlus (BLE/Wi-Fi)")
 }
 
 @SuppressLint("MissingPermission")
@@ -68,6 +72,7 @@ class LoyBleManager(private val context: Context) {
     private val bluetoothAdapter: BluetoothAdapter? = bluetoothManager.adapter
 
     private val ackParser = LoyAckParser()
+    private val rhxAckParser = RhxAckParser()
     private val writeMutex = Mutex()
     private val writeGeneration = AtomicInteger(0)
     private var writeJob: Job? = null
@@ -75,6 +80,8 @@ class LoyBleManager(private val context: Context) {
     private var pendingWrite: CompletableDeferred<Int>? = null
     @Volatile
     private var pendingIpAck: CompletableDeferred<Int>? = null
+    @Volatile
+    private var pendingRhxAck: CompletableDeferred<RhxRxEvent>? = null
     @Volatile
     private var pendingMemRead: CompletableDeferred<ByteArray>? = null
 
@@ -138,6 +145,8 @@ class LoyBleManager(private val context: Context) {
                 name.startsWith("YS", ignoreCase = true) ||
                 name.startsWith("LED", ignoreCase = true) ||
                 name.startsWith("PIXEL", ignoreCase = true) ||
+                name.startsWith("RHX", ignoreCase = true) ||
+                name.startsWith("ORFANIK", ignoreCase = true) ||
                 name.contains("JLOTA", ignoreCase = true)
 
             if (looksLikeLoy || deviceMap.containsKey(addr)) {
@@ -251,6 +260,8 @@ class LoyBleManager(private val context: Context) {
         pendingWrite = null
         pendingIpAck?.cancel()
         pendingIpAck = null
+        pendingRhxAck?.cancel()
+        pendingRhxAck = null
     }
 
     fun sendFrame(frame: ByteArray, useWriteWithResponse: Boolean = false) {
@@ -474,11 +485,29 @@ class LoyBleManager(private val context: Context) {
             val loyService = gatt.getService(LoyUuids.SERVICE)
             val ipixelService = gatt.getService(IPixelUuids.SERVICE)
 
+            val ignoredPrefixes = setOf("00001800", "00001801", "0000180a", "0000ae00")
+            val rhxMatch = if (loyService == null && ipixelService == null) {
+                allServices.firstNotNullOfOrNull { svc ->
+                    val prefix = svc.uuid.toString().lowercase().take(8)
+                    if (prefix in ignoredPrefixes) return@firstNotNullOfOrNull null
+                    val wChar = svc.characteristics.firstOrNull {
+                        (it.properties and (BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)) != 0
+                    }
+                    val nChar = svc.characteristics.firstOrNull {
+                        (it.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0
+                    }
+                    if (wChar != null && nChar != null) Triple(svc, wChar.uuid, nChar.uuid) else null
+                }
+            } else {
+                null
+            }
+
             val (detectedKind, service, writeUuid, notifyUuid) = when {
                 loyService != null -> Quad(LedProtocolKind.LOY, loyService, LoyUuids.WRITE, LoyUuids.NOTIFY)
                 ipixelService != null -> Quad(LedProtocolKind.IPIXEL, ipixelService, IPixelUuids.WRITE, IPixelUuids.NOTIFY)
+                rhxMatch != null -> Quad(LedProtocolKind.RHXPLUS, rhxMatch.first, rhxMatch.second, rhxMatch.third)
                 else -> {
-                    log("Ningún protocolo compatible encontrado (esperado FFF0 o 00FA)")
+                    log("Ningún protocolo compatible encontrado (esperado FFF0, 00FA o RHXPlus Write+Notify)")
                     disconnect()
                     return
                 }
@@ -493,6 +522,7 @@ class LoyBleManager(private val context: Context) {
                 disconnect()
                 return
             }
+            rhxAckParser.reset()
             log("Protocolo detectado: ${detectedKind.label}")
 
             gatt.setCharacteristicNotification(notifyChar, true)
@@ -508,7 +538,8 @@ class LoyBleManager(private val context: Context) {
                 }
             } else {
                 _connectionState.value = ConnectionState.READY
-                log("Listo (FFF1/FFF2)")
+                onProtocolReady()
+                log("Listo (${detectedKind.label})")
             }
         }
 
@@ -519,6 +550,7 @@ class LoyBleManager(private val context: Context) {
         ) {
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 _connectionState.value = ConnectionState.READY
+                onProtocolReady()
                 log("Notificaciones activas (${_protocolKind.value.label}). Listo.")
             } else {
                 log("Error activando notificaciones: $status")
@@ -554,52 +586,115 @@ class LoyBleManager(private val context: Context) {
         }
     }
 
+    private fun onProtocolReady() {
+        if (_protocolKind.value == LedProtocolKind.RHXPLUS) {
+            _rxEvents.tryEmit(
+                LoyRxEvent.ParamDevAck(0, com.openloy.led.protocol.ParamDev(64, 64))
+            )
+            val chunk = (currentMtu - 3).coerceIn(20, 509)
+            scope.launch {
+                delay(120L)
+                sendFramesSuspend(
+                    frames = listOf(RhxProtocol.mtuHandshake(chunk), RhxProtocol.readVersion()),
+                    interFrameDelayMs = 80L,
+                    useWriteWithResponse = false
+                )
+            }
+        }
+    }
+
     private fun handleNotification(characteristic: BluetoothGattCharacteristic, data: ByteArray) {
         if (characteristic.uuid != activeNotifyUuid) return
-        if (_protocolKind.value == LedProtocolKind.LOY) {
-            val events = ackParser.feed(data)
-            events.forEach { event ->
-                _rxEvents.tryEmit(event)
-                log("RX: $event")
+        when (_protocolKind.value) {
+            LedProtocolKind.LOY -> {
+                val events = ackParser.feed(data)
+                events.forEach { event ->
+                    _rxEvents.tryEmit(event)
+                    log("RX: $event")
+                }
             }
-        } else {
-            if (data.size >= 4 && (data[2].toInt() and 0xFF) == 0xF0 &&
-                ((data[3].toInt() and 0xFF) == 0x80 || (data[3].toInt() and 0xFF) == 0x82)
-            ) {
-                log("RX 0x${"%02X".format(data[3].toInt() and 0xFF)}F0 (${data.size - 4}B)")
-                pendingMemRead?.complete(data.copyOfRange(4, data.size))
-                return
+            LedProtocolKind.RHXPLUS -> {
+                val events = rhxAckParser.feed(data)
+                events.forEach { ev ->
+                    log("RX RHX: $ev")
+                    pendingRhxAck?.complete(ev)
+                    if (ev is RhxRxEvent.StatusPacket && ev.detectedWidth != null && ev.detectedHeight != null) {
+                        _rxEvents.tryEmit(
+                            LoyRxEvent.ParamDevAck(
+                                0,
+                                com.openloy.led.protocol.ParamDev(ev.detectedWidth, ev.detectedHeight)
+                            )
+                        )
+                    }
+                }
             }
-            val hex = data.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }
-            log("RX iPixel (${data.size}B): $hex")
-            // Parse 5-byte upload/command ACK: [05 00 cmd sub status]
-            if (data.size == 5) {
-                val status = data[4].toInt() and 0xFF
-                pendingIpAck?.complete(status)
-            }
-            // Parse init/time-sync/version reply (0x8001 / 0x8005)
-            val parsedInfo = IPixelProtocol.parseDeviceInfoResponse(data)
-            if (parsedInfo != null) {
-                val prev = _ipixelDeviceInfo.value
-                val merged = IPixelProtocol.IPixelDeviceInfo(
-                    sizeCode = if (parsedInfo.sizeCode != 0) parsedInfo.sizeCode else (prev?.sizeCode ?: 0),
-                    width = if (parsedInfo.width > 0) parsedInfo.width else (prev?.width ?: 0),
-                    height = if (parsedInfo.height > 0) parsedInfo.height else (prev?.height ?: 0),
-                    mcuVersionCode = parsedInfo.mcuVersionCode ?: prev?.mcuVersionCode,
-                    mcuVersionLabel = parsedInfo.mcuVersionLabel ?: prev?.mcuVersionLabel,
-                    bleVersionLabel = parsedInfo.bleVersionLabel ?: prev?.bleVersionLabel,
-                    boardModel = parsedInfo.boardModel ?: prev?.boardModel,
-                    rawHex = parsedInfo.rawHex
-                )
-                _ipixelDeviceInfo.value = merged
-                if (parsedInfo.width > 0 && parsedInfo.height > 0) {
-                    log("Tamaño iPixel detectado: ${parsedInfo.width}×${parsedInfo.height} (code=0x${parsedInfo.sizeCode.toString(16)})")
-                    _rxEvents.tryEmit(
-                        LoyRxEvent.ParamDevAck(0, com.openloy.led.protocol.ParamDev(parsedInfo.width, parsedInfo.height))
+            else -> {
+                if (data.size >= 4 && (data[2].toInt() and 0xFF) == 0xF0 &&
+                    ((data[3].toInt() and 0xFF) == 0x80 || (data[3].toInt() and 0xFF) == 0x82)
+                ) {
+                    log("RX 0x${"%02X".format(data[3].toInt() and 0xFF)}F0 (${data.size - 4}B)")
+                    pendingMemRead?.complete(data.copyOfRange(4, data.size))
+                    return
+                }
+                val hex = data.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }
+                log("RX iPixel (${data.size}B): $hex")
+                // Parse 5-byte upload/command ACK: [05 00 cmd sub status]
+                if (data.size == 5) {
+                    val status = data[4].toInt() and 0xFF
+                    pendingIpAck?.complete(status)
+                }
+                // Parse init/time-sync/version reply (0x8001 / 0x8005)
+                val parsedInfo = IPixelProtocol.parseDeviceInfoResponse(data)
+                if (parsedInfo != null) {
+                    val prev = _ipixelDeviceInfo.value
+                    val merged = IPixelProtocol.IPixelDeviceInfo(
+                        sizeCode = if (parsedInfo.sizeCode != 0) parsedInfo.sizeCode else (prev?.sizeCode ?: 0),
+                        width = if (parsedInfo.width > 0) parsedInfo.width else (prev?.width ?: 0),
+                        height = if (parsedInfo.height > 0) parsedInfo.height else (prev?.height ?: 0),
+                        mcuVersionCode = parsedInfo.mcuVersionCode ?: prev?.mcuVersionCode,
+                        mcuVersionLabel = parsedInfo.mcuVersionLabel ?: prev?.mcuVersionLabel,
+                        bleVersionLabel = parsedInfo.bleVersionLabel ?: prev?.bleVersionLabel,
+                        boardModel = parsedInfo.boardModel ?: prev?.boardModel,
+                        rawHex = parsedInfo.rawHex
                     )
+                    _ipixelDeviceInfo.value = merged
+                    if (parsedInfo.width > 0 && parsedInfo.height > 0) {
+                        log("Tamaño iPixel detectado: ${parsedInfo.width}×${parsedInfo.height} (code=0x${parsedInfo.sizeCode.toString(16)})")
+                        _rxEvents.tryEmit(
+                            LoyRxEvent.ParamDevAck(0, com.openloy.led.protocol.ParamDev(parsedInfo.width, parsedInfo.height))
+                        )
+                    }
                 }
             }
         }
+    }
+
+    suspend fun sendRhxFragmentsWithAck(
+        fragments: List<ByteArray>,
+        onProgress: ((sent: Int, total: Int) -> Unit)? = null
+    ): Boolean {
+        if (fragments.isEmpty()) return false
+        val gen = writeGeneration.get()
+        for ((idx, frag) in fragments.withIndex()) {
+            if (writeGeneration.get() != gen) return false
+            val deferred = CompletableDeferred<RhxRxEvent>()
+            pendingRhxAck = deferred
+            val ok = sendFramesInternal(
+                frames = listOf(frag),
+                interFrameDelayMs = 0L,
+                useWriteWithResponse = true,
+                expectedGen = gen,
+                onProgress = null
+            )
+            if (!ok) {
+                pendingRhxAck = null
+                return false
+            }
+            withTimeoutOrNull(1200L) { deferred.await() }
+            pendingRhxAck = null
+            onProgress?.invoke(idx + 1, fragments.size)
+        }
+        return true
     }
 
     suspend fun readMemory0x80F0(address: Long, size: Int): ByteArray? {
