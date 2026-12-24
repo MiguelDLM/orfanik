@@ -118,11 +118,22 @@ El propio binario declara explícitamente:
      2. El controlador responde con un bloque cifrado.
      3. En `RHXCommand::checkPwd` (`0x4508b34`), la app elimina los 9 bytes de cabecera y 1 de cola, **descifra** el challenge con `RHXCrypto::crypto(..., mode=1)`, conserva los 4 bytes del reto, añade `[pwd_len:u8] + pwd_utf8`, rellena con `0x00` a múltiplo de 8 bytes y lo **cifra** con `RHXCrypto::crypto(..., mode=0)` para enviarlo de vuelta.
 
-### 5.3 Cifrado `RHXCrypto` (`0x450c3a4`)
-- Cifrador por bloques de **64 bits (8 bytes)** (`uint32_t v0, v1`), tipo **RC5** con rotaciones dependientes de los datos (`ROTL`/`ROTR` con máscara `w - 1`):
-  - Whitening inicial: `v0 += 0x8C546EC0`, `v1 += 0xEFC58278`.
-  - Bucle de rondas sobre la tabla de subclaves fija en `.rodata` (`0x4045f50`).
+### 5.3 Cifrado `RHXCrypto` (`0x450c328` – `0x450c4cc`)
+- Cifrador por bloques de **64 bits (8 bytes)** (`uint32_t v0, v1`), **RC5-32/12** (`w = 32`, `rounds = 12`, constante en `0x4043610`: `[0x20, 0x0c, 0x10, 0x02]`) con rotaciones dependientes de los datos:
+  - Whitening inicial en `encipher`: `v0 += 0x8C546EC0`, `v1 += 0xEFC58278` (inverso en `decipher`: `+0x73AB9140`, `+0x103A7D88`).
+  - Tabla de 26 subclaves `S[0..25]` (`uint32_t` LE en `.rodata` `0x4045f50`):
+    ```text
+    0x8C546EC0, 0xEFC58278, 0xF75565D0, 0x344F5F35, 0xE89B90AE, 0xC0B223A2,
+    0x974C46FB, 0x485F5F8C, 0xF3190670, 0xF25EEE6C, 0x1F3266C1, 0xFDE17066,
+    0x607ED91D, 0xFA70780A, 0xC2D2D368, 0x50AC4C1E, 0x0837C948, 0x4A48351C,
+    0xF96E2CB7, 0xB558E569, 0x476EC9B0, 0x0029931A, 0x4A7A3661, 0x4FA86F35,
+    0x056DE029, 0x4FF13261
+    ```
 - Solo se aplica a comandos sensibles (contraseñas, cambio de SSID/Wi-Fi, handshake de modo seguro); **no** cifra los comandos normales BLE ni el envío de frames (`sendByBluetooth`).
+
+### 5.4 Vídeo / Animación (`GenerateData::makeVideoData`, `0x43f91f4`)
+- Itera la lista de `QImage` de la animación.
+- Si `rot > 0`, aplica rotación `QTransform::rotate(-90.0 * rot)` antes de serializar cada frame con `getBmpData` (con `width` alineado a múltiplos de 8, compatible con paneles **`64×64`**).
 
 ---
 
