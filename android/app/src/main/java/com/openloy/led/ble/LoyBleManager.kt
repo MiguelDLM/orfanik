@@ -97,6 +97,19 @@ class LoyBleManager(private val context: Context) {
     @Volatile private var lastRhxCommand: ByteArray? = null
     private var rhxAuthTry = 0
     @Volatile var rhxPassword: String? = null
+        @JvmName("rhxPasswordRaw") set
+    private val _rhxAuthFailed = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val rhxAuthFailed: kotlinx.coroutines.flow.StateFlow<Boolean> = _rhxAuthFailed
+    private fun rhxCandidates() =
+        listOfNotNull(rhxPassword, RhxProtocol.DEFAULT_PASSWORD, "88888888", "00000000").distinct()
+
+    /** Guarda la clave del controlador y reintenta el último comando. */
+    fun applyRhxPassword(pwd: String?) {
+        rhxPassword = pwd?.takeIf { it.isNotBlank() }
+        rhxAuthTry = 0
+        _rhxAuthFailed.value = false
+        lastRhxCommand?.let { cmd -> scope.launch { sendFramesSuspend(listOf(cmd), 0L, false) } }
+    }
     private class RhxUpload(val payload: ByteArray, val onProgress: ((Float) -> Unit)?) {
         val done = CompletableDeferred<Boolean>()
     }
@@ -712,7 +725,7 @@ class LoyBleManager(private val context: Context) {
     private fun handleRhxEvent(ev: RhxRxEvent) {
         when (ev) {
             is RhxRxEvent.AuthChallenge -> {
-                val candidates = listOfNotNull(rhxPassword, RhxProtocol.DEFAULT_PASSWORD, "88888888", "00000000").distinct()
+                val candidates = rhxCandidates()
                 val pwd = candidates[rhxAuthTry % candidates.size]
                 rhxAuthTry++
                 log("RHX: reto de autenticación, probando clave #$rhxAuthTry")
@@ -724,7 +737,13 @@ class LoyBleManager(private val context: Context) {
                 log("RHX: autenticación ${if (ev.ok) "OK" else "rechazada"} (0x${"%02X".format(ev.code)})")
                 if (ev.ok) {
                     rhxAuthTry = 0
+                    _rhxAuthFailed.value = false
                     lastRhxCommand?.let { cmd -> scope.launch { sendFramesSuspend(listOf(cmd), 0L, false) } }
+                } else if (rhxAuthTry < rhxCandidates().size) {
+                    lastRhxCommand?.let { cmd -> scope.launch { sendFramesSuspend(listOf(cmd), 0L, false) } }
+                } else {
+                    rhxAuthTry = 0
+                    _rhxAuthFailed.value = true
                 }
             }
             is RhxRxEvent.MtuNegotiated -> {

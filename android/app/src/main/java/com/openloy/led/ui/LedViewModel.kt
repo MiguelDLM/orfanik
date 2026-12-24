@@ -64,7 +64,14 @@ data class DeviceCapabilities(
 class LedViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefs = application.getSharedPreferences("open_loy_prefs", Context.MODE_PRIVATE)
-    private val ble = LoyBleManager(application.applicationContext)
+    private val ble = LoyBleManager(application.applicationContext).also {
+        it.rhxPassword = prefs.getString("rhx_pwd", null)
+    }
+    val rhxAuthFailed = ble.rhxAuthFailed
+    fun setRhxPassword(pwd: String) {
+        prefs.edit().putString("rhx_pwd", pwd.trim()).apply()
+        ble.applyRhxPassword(pwd.trim())
+    }
     private val rhxWifi = RhxWifiClient()
     private val protocol = LoyProtocol()
     private val programBuilder = LoyProgramBuilder(protocol)

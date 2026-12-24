@@ -191,6 +191,28 @@ fun LedApp(
     val height by viewModel.drawHeight.collectAsState()
     val uploadProgress by viewModel.uploadProgress.collectAsState()
     val statusBanner by viewModel.statusBanner.collectAsState()
+    val rhxAuthFailed by viewModel.rhxAuthFailed.collectAsState()
+    var rhxPwdInput by remember { mutableStateOf("") }
+    if (rhxAuthFailed) {
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("Contraseña de la mochila", fontWeight = FontWeight.Bold) },
+            text = {
+                Column {
+                    Text("El controlador pide la contraseña de la tarjeta (la misma del app oficial).", fontSize = 13.sp)
+                    OutlinedTextField(
+                        value = rhxPwdInput,
+                        onValueChange = { rhxPwdInput = it },
+                        singleLine = true,
+                        label = { Text("Contraseña") }
+                    )
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { viewModel.setRhxPassword(rhxPwdInput) }) { Text("Probar") }
+            }
+        )
+    }
 
     val capabilities = remember(protocolKind, width, height) {
         viewModel.capabilitiesFor(protocolKind, width, height)
