@@ -33,7 +33,7 @@ object RhxProtocol {
 
     /** `AA 55 AA 55 00 00 AE 01 <chunkSize:u16_BE> <chunkSize:u16_BE>` (sin terminador 0x04). */
     fun mtuHandshake(chunkSize: Int): ByteArray {
-        val safe = chunkSize.coerceIn(20, 509)
+        val safe = chunkSize.coerceIn(20, 500)
         return header().apply {
             write(0xAE)
             write(0x01)
@@ -50,22 +50,32 @@ object RhxProtocol {
         write(0x04)
     }.toByteArray()
 
+    /** `RHXCommand::powerOn` (cmd_powerOn(false)): `0D` + 9×FF. */
     fun powerOn(): ByteArray = header().apply {
-        write(0x08)
+        write(0x0D)
+        repeat(9) { write(0xFF) }
         write(0x04)
     }.toByteArray()
 
+    /** `RHXCommand::powerOff` (cmd_powerDown(false)). */
     fun powerOff(): ByteArray = header().apply {
-        write(0x09)
+        write(0x0D)
+        repeat(4) { write(0x00) }
+        repeat(4) { write(0xFF) }
+        write(0x00)
         write(0x04)
     }.toByteArray()
 
-    /** Mapea porcentaje 1..100 al nivel RHX 1..16. */
+    /** `powerOnImmediately` / `powerOffImmediately`. */
+    fun powerOnImmediately(): ByteArray = header().apply { write(0x08); write(0x04) }.toByteArray()
+    fun powerOffImmediately(): ByteArray = header().apply { write(0x09); write(0x04) }.toByteArray()
+
+    /** Nivel 1..16 → byte `0xEF + nivel` (`cmd_setBright(0xFF - index)`). */
     fun setBrightness(percent: Int): ByteArray {
         val level = ((percent.coerceIn(1, 100) * 16 + 50) / 100).coerceIn(1, 16)
         return header().apply {
             write(0x0A)
-            write(level)
+            write(0xEF + level)
             write(0x04)
         }.toByteArray()
     }
@@ -129,28 +139,45 @@ object RhxProtocol {
         write(0x04)
     }.toByteArray()
 
+    /** Contraseña de fábrica de los controladores RHX (`LEDManager::loadAllPassword`). */
+    const val DEFAULT_PASSWORD = "12345678"
+
+    /**
+     * `RHXCommand::checkPwd`: descifra el reto `AA 55 AA 55 00 00 59 A0 08 <8B> 04`,
+     * toma 4 bytes `CA n n n`, añade `<len><pwd>`, rellena a 8 y cifra → `89 A1`.
+     */
     fun buildCheckPwd(password: String, challengeFrame: ByteArray): ByteArray {
-        val safePwd = password.take(8).toByteArray(Charsets.UTF_8)
-        val nonce = if (challengeFrame.size > 10) {
-            val encChallenge = challengeFrame.copyOfRange(9, challengeFrame.size - 1)
-            RhxCrypto.decrypt(encChallenge).copyOfRange(0, minOf(4, encChallenge.size))
+        val pwd = password.toByteArray(Charsets.UTF_8)
+        val nonce = if (challengeFrame.size >= 18) {
+            RhxCrypto.decrypt(challengeFrame.copyOfRange(9, 17)).copyOfRange(0, 4)
         } else {
             ByteArray(4)
         }
         val inner = ByteArrayOutputStream().apply {
             write(nonce)
-            write(safePwd.size and 0xFF)
-            write(safePwd)
+            write(pwd.size and 0xFF)
+            write(pwd)
         }.toByteArray()
         val cipher = RhxCrypto.encrypt(inner)
         return header().apply {
-            write(0x0E)
-            write(0x02)
+            write(0x89)
+            write(0xA1)
             write(cipher.size and 0xFF)
             write(cipher)
             write(0x04)
         }.toByteArray()
     }
+
+    /**
+     * `RHXCommand::clean(generatedData)`: inicia la carga. 16 bytes, SIN `0x04` final.
+     * Incluye los bytes 15..18 del programa generado.
+     */
+    fun clean(program: ByteArray): ByteArray = header().apply {
+        write(0x78)
+        write(0xE1)
+        repeat(4) { write(0x00) }
+        for (i in 15..18) write(if (i < program.size) program[i].toInt() and 0xFF else 0)
+    }.toByteArray()
 
     private fun buildWifiConfigFrame(subCmd: Int, value: String): ByteArray {
         val bytes = value.toByteArray(Charsets.UTF_8)
@@ -219,16 +246,17 @@ object RhxProtocol {
     }
 
     /**
-     * `AA 55 AA 55 00 00 DC 02 <offset:u32_BE> <total:u32_BE> 00 00 <chunk...> <sum:u32_BE> 00 00 04`
+     * `RHXCommand::packageDataFragment`:
+     * `AA 55 AA 55 00 00 DC 02 <offset:u32> <length:u32> 00 00 <chunk> <sum:u32> 00 00 04`
      */
-    fun packageDataFragment(chunk: ByteArray, offset: Int, total: Int): ByteArray {
+    fun packageDataFragment(chunk: ByteArray, offset: Int, length: Int = chunk.size): ByteArray {
         var sum = 0L
         for (b in chunk) sum += (b.toInt() and 0xFF)
         return header().apply {
             write(0xDC)
             write(0x02)
             writeBe(offset, 4)
-            writeBe(total, 4)
+            writeBe(length, 4)
             writeBe(0, 2)
             write(chunk)
             writeBe(sum.toInt(), 4)
@@ -244,14 +272,14 @@ object RhxProtocol {
         write(0x04)
     }.toByteArray()
 
+    /** Fragmentación empujada (solo Wi-Fi heredado). */
     fun fragmentPayload(payload: ByteArray, maxFragmentDataBytes: Int = 1024): List<ByteArray> {
         val step = maxFragmentDataBytes.coerceAtLeast(16)
         val out = mutableListOf<ByteArray>()
         var offset = 0
         while (offset < payload.size) {
             val end = (offset + step).coerceAtMost(payload.size)
-            val slice = payload.copyOfRange(offset, end)
-            out.add(packageDataFragment(slice, offset, payload.size))
+            out.add(packageDataFragment(payload.copyOfRange(offset, end), offset))
             offset = end
         }
         out.add(completeConfirm())

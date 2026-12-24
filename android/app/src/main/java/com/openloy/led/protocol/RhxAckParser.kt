@@ -11,6 +11,14 @@ sealed class RhxRxEvent {
         val detectedHeight: Int? = null
     ) : RhxRxEvent()
     data class RawReply(val raw: ByteArray) : RhxRxEvent()
+    /** `AA 55 AA 55 00 00 59 A0 08 <8B> 04`: el controlador exige contraseña. */
+    data class AuthChallenge(val frame: ByteArray) : RhxRxEvent()
+    /** `59 A1`/`59 A2` = autenticado; otro código = rechazo. */
+    data class AuthResult(val ok: Boolean, val code: Int) : RhxRxEvent()
+    data class MtuNegotiated(val chunkSize: Int, val cmdWriteWithResp: Boolean, val dataWriteWithResp: Boolean) : RhxRxEvent()
+    data class FragmentRequest(val offset: Int, val length: Int) : RhxRxEvent()
+    data class UploadProgress(val current: Int, val total: Int) : RhxRxEvent()
+    data class UploadFinished(val success: Boolean, val status: Int) : RhxRxEvent()
 }
 
 /**
@@ -29,6 +37,12 @@ class RhxAckParser {
         val events = mutableListOf<RhxRxEvent>()
         buffer.write(bytes)
         val data = buffer.toByteArray()
+
+        parseTyped(data)?.let { (ev, consumedAll) ->
+            if (consumedAll) buffer.reset()
+            events.add(ev)
+            return events
+        }
 
         // Frame de 8 bytes: A5 00 5A ... (ShortAck) o A5 00 A5 xx FF 00 00 00 (FragmentAck)
         if (data.size == 8 && (data[0].toInt() and 0xFF) == 0xA5 && (data[1].toInt() and 0xFF) == 0x00) {
@@ -88,5 +102,50 @@ class RhxAckParser {
         }
 
         return events
+    }
+
+    private fun u(d: ByteArray, i: Int) = d[i].toInt() and 0xFF
+    private fun u32(d: ByteArray, i: Int): Int =
+        (u(d, i) shl 24) or (u(d, i + 1) shl 16) or (u(d, i + 2) shl 8) or u(d, i + 3)
+
+    private fun indexOf(d: ByteArray, sig: IntArray): Int {
+        outer@ for (i in 0..d.size - sig.size) {
+            for (j in sig.indices) if (u(d, i + j) != sig[j]) continue@outer
+            return i
+        }
+        return -1
+    }
+
+    /** Tramas tipadas del controlador (con o sin prefijo de 3 bytes de modelo/versión). */
+    private fun parseTyped(d: ByteArray): Pair<RhxRxEvent, Boolean>? {
+        val a = indexOf(d, intArrayOf(0xAA, 0x55, 0xAA, 0x55, 0x00, 0x00, 0x59))
+        if (a >= 0 && d.size >= a + 8) {
+            val code = u(d, a + 7)
+            if (code == 0xA0) {
+                if (d.size >= a + 18) return RhxRxEvent.AuthChallenge(d.copyOfRange(a, a + 18)) to true
+                return null
+            }
+            if (code in 0xA1..0xA9) {
+                return RhxRxEvent.AuthResult(code == 0xA1 || code == 0xA2, code) to true
+            }
+        }
+        val s = indexOf(d, intArrayOf(0xA5, 0x00, 0xA5, 0x00))
+        if (s < 0 || d.size < s + 7) return null
+        val op = (u(d, s + 4) shl 8) or u(d, s + 5)
+        when {
+            op == 0xAE01 && d.size >= s + 14 -> return RhxRxEvent.MtuNegotiated(
+                chunkSize = (u(d, s + 8) shl 8) or u(d, s + 9),
+                cmdWriteWithResp = u(d, s + 12) == 1,
+                dataWriteWithResp = u(d, s + 13) == 1
+            ) to true
+            op == 0x81DC -> {
+                when (u(d, s + 6)) {
+                    0x02 -> if (d.size >= s + 15) return RhxRxEvent.FragmentRequest(u32(d, s + 7), u32(d, s + 11)) to true
+                    0x03 -> if (d.size >= s + 19) return RhxRxEvent.UploadProgress(u32(d, s + 15), u32(d, s + 11)) to true
+                    0x04 -> if (d.size >= s + 11) return RhxRxEvent.UploadFinished(u(d, s + 10) == 0x88, u(d, s + 10)) to true
+                }
+            }
+        }
+        return null
     }
 }

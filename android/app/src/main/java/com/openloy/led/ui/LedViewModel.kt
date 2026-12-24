@@ -629,18 +629,16 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         _uploadProgress.value = 0f
         liveLoopJob = viewModelScope.launch {
-            val fragments = kotlinx.coroutines.withContext(Dispatchers.Default) {
-                val payload = RhxProgramBuilder.buildProgramPayload(frames, width, height, delayMs)
-                RhxProtocol.fragmentPayload(payload)
+            val payload = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                RhxProgramBuilder.buildProgramPayload(frames, width, height, delayMs)
             }
             val ok = if (rhxWifi.isConnected.value) {
+                val fragments = RhxProtocol.fragmentPayload(payload)
                 rhxWifi.sendFragmentsWithAck(fragments) { sent, total ->
                     _uploadProgress.value = sent.toFloat() / total.toFloat()
                 }
             } else {
-                ble.sendRhxFragmentsWithAck(fragments) { sent, total ->
-                    _uploadProgress.value = sent.toFloat() / total.toFloat()
-                }
+                ble.uploadRhxProgram(payload) { _uploadProgress.value = it }
             }
             _uploadProgress.value = null
             notifyStatus(if (ok) statusMsg else "Error enviando trama RHXPlus")

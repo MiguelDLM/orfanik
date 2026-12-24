@@ -90,6 +90,18 @@ class LoyBleManager(private val context: Context) {
     private var activeNotifyUuid: java.util.UUID? = null
     private var currentMtu: Int = 23
 
+    // --- Sesión RHXPlus ---
+    @Volatile private var rhxChunk: Int = 20
+    @Volatile private var rhxCmdWithResp: Boolean = false
+    @Volatile private var rhxDataWithResp: Boolean = true
+    @Volatile private var lastRhxCommand: ByteArray? = null
+    private var rhxAuthTry = 0
+    @Volatile var rhxPassword: String? = null
+    private class RhxUpload(val payload: ByteArray, val onProgress: ((Float) -> Unit)?) {
+        val done = CompletableDeferred<Boolean>()
+    }
+    @Volatile private var rhxUpload: RhxUpload? = null
+
     private val _protocolKind = MutableStateFlow(LedProtocolKind.UNKNOWN)
     val protocolKind: StateFlow<LedProtocolKind> = _protocolKind.asStateFlow()
 
@@ -340,7 +352,12 @@ class LoyBleManager(private val context: Context) {
 
         val supportsWriteWithResp = (activeChar.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0
         val effectiveAck = useWriteWithResponse && supportsWriteWithResp
-        val chunkSize = (currentMtu - 3).coerceIn(20, 512)
+        val isRhx = _protocolKind.value == LedProtocolKind.RHXPLUS
+        val chunkSize = if (isRhx) {
+            minOf(rhxChunk, (currentMtu - 3).coerceAtLeast(20)).coerceIn(20, 500)
+        } else {
+            (currentMtu - 3).coerceIn(20, 512)
+        }
 
         return writeMutex.withLock {
             var okAll = true
@@ -349,13 +366,30 @@ class LoyBleManager(private val context: Context) {
                     return@withLock false
                 }
                 var offset = 0
+                var frameAck = effectiveAck
+                if (isRhx && frame.size > 8) {
+                    val op = frame[6].toInt() and 0xFF
+                    val op2 = frame[7].toInt() and 0xFF
+                    val isAuthOrMtu = (op == 0x89 && op2 == 0xA1) || (op == 0xAE && op2 == 0x01)
+                    if (op == 0xDC) {
+                        frameAck = rhxDataWithResp && supportsWriteWithResp
+                    } else if (!isAuthOrMtu) {
+                        lastRhxCommand = frame
+                        frameAck = rhxCmdWithResp && supportsWriteWithResp
+                    } else {
+                        frameAck = rhxCmdWithResp && supportsWriteWithResp
+                    }
+                } else if (isRhx) {
+                    lastRhxCommand = frame
+                    frameAck = rhxCmdWithResp && supportsWriteWithResp
+                }
                 while (offset < frame.size) {
                     if (writeGeneration.get() != expectedGen) {
                         return@withLock false
                     }
                     val end = (offset + chunkSize).coerceAtMost(frame.size)
                     val slice = frame.copyOfRange(offset, end)
-                    val ok = writeChunkAndAwait(activeGatt, activeChar, slice, effectiveAck)
+                    val ok = writeChunkAndAwait(activeGatt, activeChar, slice, frameAck)
                     if (!ok) {
                         log("Error escribiendo chunk BLE ($offset..$end)")
                         okAll = false
@@ -523,6 +557,11 @@ class LoyBleManager(private val context: Context) {
                 return
             }
             rhxAckParser.reset()
+            rhxChunk = (currentMtu - 3).coerceIn(20, 244)
+            rhxCmdWithResp = false
+            rhxDataWithResp = true
+            rhxAuthTry = 0
+            lastRhxCommand = null
             log("Protocolo detectado: ${detectedKind.label}")
 
             gatt.setCharacteristicNotification(notifyChar, true)
@@ -591,7 +630,7 @@ class LoyBleManager(private val context: Context) {
             _rxEvents.tryEmit(
                 LoyRxEvent.ParamDevAck(0, com.openloy.led.protocol.ParamDev(64, 64))
             )
-            val chunk = (currentMtu - 3).coerceIn(20, 509)
+            val chunk = (currentMtu - 3).coerceIn(20, 500)
             scope.launch {
                 delay(120L)
                 sendFramesSuspend(
@@ -614,9 +653,10 @@ class LoyBleManager(private val context: Context) {
                 }
             }
             LedProtocolKind.RHXPLUS -> {
+                log("RX RHX raw (${data.size}B): " + data.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) })
                 val events = rhxAckParser.feed(data)
                 events.forEach { ev ->
-                    log("RX RHX: $ev")
+                    handleRhxEvent(ev)
                     pendingRhxAck?.complete(ev)
                     if (ev is RhxRxEvent.StatusPacket && ev.detectedWidth != null && ev.detectedHeight != null) {
                         _rxEvents.tryEmit(
@@ -666,6 +706,67 @@ class LoyBleManager(private val context: Context) {
                     }
                 }
             }
+        }
+    }
+
+    private fun handleRhxEvent(ev: RhxRxEvent) {
+        when (ev) {
+            is RhxRxEvent.AuthChallenge -> {
+                val candidates = listOfNotNull(rhxPassword, RhxProtocol.DEFAULT_PASSWORD, "88888888", "00000000").distinct()
+                val pwd = candidates[rhxAuthTry % candidates.size]
+                rhxAuthTry++
+                log("RHX: reto de autenticación, probando clave #$rhxAuthTry")
+                scope.launch {
+                    sendFramesSuspend(listOf(RhxProtocol.buildCheckPwd(pwd, ev.frame)), 0L, false)
+                }
+            }
+            is RhxRxEvent.AuthResult -> {
+                log("RHX: autenticación ${if (ev.ok) "OK" else "rechazada"} (0x${"%02X".format(ev.code)})")
+                if (ev.ok) {
+                    rhxAuthTry = 0
+                    lastRhxCommand?.let { cmd -> scope.launch { sendFramesSuspend(listOf(cmd), 0L, false) } }
+                }
+            }
+            is RhxRxEvent.MtuNegotiated -> {
+                rhxChunk = ev.chunkSize.coerceIn(20, 500)
+                rhxCmdWithResp = ev.cmdWriteWithResp
+                rhxDataWithResp = ev.dataWriteWithResp
+                log("RHX: MTU negociado chunk=$rhxChunk cmdResp=$rhxCmdWithResp dataResp=$rhxDataWithResp")
+            }
+            is RhxRxEvent.FragmentRequest -> {
+                val up = rhxUpload
+                if (up == null) {
+                    log("RHX: fragmento solicitado sin carga activa")
+                } else {
+                    val end = (ev.offset + ev.length).coerceAtMost(up.payload.size)
+                    val start = ev.offset.coerceIn(0, end)
+                    val slice = up.payload.copyOfRange(start, end)
+                    up.onProgress?.invoke(end.toFloat() / up.payload.size.toFloat())
+                    scope.launch {
+                        sendFramesSuspend(listOf(RhxProtocol.packageDataFragment(slice, ev.offset, slice.size)), 0L, false)
+                    }
+                }
+            }
+            is RhxRxEvent.UploadProgress -> log("RHX: progreso ${ev.current}/${ev.total}")
+            is RhxRxEvent.UploadFinished -> {
+                log("RHX: carga finalizada ok=${ev.success} (0x${"%02X".format(ev.status)})")
+                scope.launch { sendFramesSuspend(listOf(RhxProtocol.completeConfirm()), 0L, false) }
+                rhxUpload?.done?.complete(ev.success)
+            }
+            else -> Unit
+        }
+    }
+
+    /** Carga controlada por el controlador: `78 E1` → `81 DC 02` (pull) → `81 DC 04`. */
+    suspend fun uploadRhxProgram(payload: ByteArray, onProgress: ((Float) -> Unit)? = null): Boolean {
+        val up = RhxUpload(payload, onProgress)
+        rhxUpload = up
+        try {
+            val ok = sendFramesSuspend(listOf(RhxProtocol.clean(payload)), 0L, false)
+            if (!ok) return false
+            return withTimeoutOrNull(90_000L) { up.done.await() } ?: false
+        } finally {
+            rhxUpload = null
         }
     }
 

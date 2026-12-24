@@ -27,8 +27,8 @@ class RhxProtocolTest {
 
     @Test
     fun basicCommands_matchDisassembly() {
-        assertEquals("AA 55 AA 55 00 00 08 04", hex(RhxProtocol.powerOn()))
-        assertEquals("AA 55 AA 55 00 00 09 04", hex(RhxProtocol.powerOff()))
+        assertEquals("AA 55 AA 55 00 00 0D FF FF FF FF FF FF FF FF FF 04", hex(RhxProtocol.powerOn()))
+        assertEquals("AA 55 AA 55 00 00 0D 00 00 00 00 FF FF FF FF 00 04", hex(RhxProtocol.powerOff()))
         assertEquals("AA 55 AA 55 00 00 83 04", hex(RhxProtocol.readVersion()))
         assertEquals("AA 55 AA 55 00 00 82 04", hex(RhxProtocol.readSetting()))
         assertEquals("AA 55 AA 55 00 00 FF 04", hex(RhxProtocol.ask()))
@@ -39,7 +39,7 @@ class RhxProtocolTest {
 
     @Test
     fun packageDataFragment_encodesBigEndianOffsetsAndChecksum() {
-        val frag = RhxProtocol.packageDataFragment(byteArrayOf(1, 2, 3), offset = 0, total = 3)
+        val frag = RhxProtocol.packageDataFragment(byteArrayOf(1, 2, 3), offset = 0)
         assertEquals(
             "AA 55 AA 55 00 00 DC 02 00 00 00 00 00 00 00 03 00 00 01 02 03 00 00 00 06 00 00 04",
             hex(frag)
@@ -86,5 +86,49 @@ class RhxProtocolTest {
         assertEquals(96, encoded.size)
         assertEquals(0xFF.toByte(), encoded[0])
         assertEquals(0x00.toByte(), encoded[10 * 3])
+    }
+
+    private fun bytes(h: String) = h.trim().split(" ").map { it.toInt(16).toByte() }.toByteArray()
+
+    @Test
+    fun brightness_usesF0toFFRange() {
+        assertEquals("AA 55 AA 55 00 00 0A FF 04", hex(RhxProtocol.setBrightness(100)))
+        assertEquals("AA 55 AA 55 00 00 0A F0 04", hex(RhxProtocol.setBrightness(1)))
+    }
+
+    @Test
+    fun checkPwd_usesOpcode89A1_andPadsTo16() {
+        val challenge = bytes("AA 55 AA 55 00 00 59 A0 08 00 11 22 33 44 55 66 77 04")
+        val frame = RhxProtocol.buildCheckPwd("12345678", challenge)
+        assertEquals(26, frame.size)
+        assertEquals("AA 55 AA 55 00 00 89 A1 10", hex(frame.copyOfRange(0, 9)))
+        assertEquals(0x04, frame.last().toInt())
+    }
+
+    @Test
+    fun clean_is16BytesWithoutTerminator() {
+        val prog = ByteArray(40) { it.toByte() }
+        assertEquals("AA 55 AA 55 00 00 78 E1 00 00 00 00 0F 10 11 12", hex(RhxProtocol.clean(prog)))
+    }
+
+    @Test
+    fun fragment_lengthFieldIsChunkSize() {
+        val f = RhxProtocol.packageDataFragment(byteArrayOf(1, 2, 3), offset = 0x100)
+        assertEquals("00 00 01 00 00 00 00 03", hex(f.copyOfRange(8, 16)))
+    }
+
+    @Test
+    fun parser_decodesRealControllerFrames() {
+        val p = RhxAckParser()
+        val mtu = p.feed(bytes("D8 18 05 A5 00 A5 00 AE 01 88 07 01 F4 01 F4 01 01 00 04")).single()
+        assertEquals(RhxRxEvent.MtuNegotiated(500, true, true), mtu)
+        val ch = p.feed(bytes("AA 55 AA 55 00 00 59 A0 08 00 11 22 33 44 55 66 77 04")).single()
+        assertTrue(ch is RhxRxEvent.AuthChallenge)
+        val ok = p.feed(bytes("AA 55 AA 55 00 00 59 A1 04")).single()
+        assertEquals(RhxRxEvent.AuthResult(true, 0xA1), ok)
+        val req = p.feed(bytes("A5 00 A5 00 81 DC 02 00 00 00 10 00 00 01 F4 04")).single()
+        assertEquals(RhxRxEvent.FragmentRequest(16, 500), req)
+        val fin = p.feed(bytes("A5 00 A5 00 81 DC 04 00 00 00 88 04")).single()
+        assertEquals(RhxRxEvent.UploadFinished(true, 0x88), fin)
     }
 }
