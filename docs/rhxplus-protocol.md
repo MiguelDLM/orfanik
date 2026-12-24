@@ -88,15 +88,53 @@ El receptor acumula notificaciones en un buffer y reconoce:
 
 ---
 
-## 5. Análisis de compatibilidad con Orfanik
+## 5. Conexión Wi-Fi (TCP/UDP) y Sistema de Contraseñas
 
-### 5.1 Qué comparte con la arquitectura actual de Orfanik
+Las mochilas/controladores RHXPlus pueden operar tanto por **BLE** como por **Wi-Fi (AP directo o STA)**, usando las mismas tramas `AA 55 AA 55 ... 04`.
+
+### 5.1 Transporte Wi-Fi (`TCP` / `UDP`)
+- **Puerto TCP del controlador**: **`25622`** (`0x6416`, verificado en `LEDManager::connectToController`, `0x445b2f8`, timeout de conexión `3000 ms`).
+- **Descubrimiento UDP (`RHXCommand::udpSearch`, `0x450b1ac`)**:
+  - `LEDManager::sendUdpSearchCommand()` (`0x4489cdc`) abre un `QUdpSocket` local y envía por broadcast en las interfaces activas:
+    `AA 55 AA 55 02 24 <localPort:u16_BE> 02 00 04`
+- **Gestión Wi-Fi (`RHXCommand`)**:
+  - `changeWiFiName(ssid)` (`0x4509c74`): `AA 55 AA 55 00 00 89 80 <len> <cifrado([CA, ssid_len, ssid_utf8..., pad8])> 04`.
+  - `changeWiFiPwd(pwd)` (`0x45095d4`): si tiene menos de 8 caracteres rellena hasta 8; envía el cambio cifrado con `RHXCrypto`.
+  - `setWiFiAccessPwd(pwd)` (`0x450b664`): `AA 55 AA 55 00 00 89 C0 <len> <cifrado([CA, pwd_len, pwd_utf8..., pad8])> 04`.
+  - `closeWiFi(state, flag)` (`0x4506f60`): `AA 55 AA 55 00 00 <0F|1A> <state:u8> 04`.
+
+### 5.2 Dos contraseñas independientes
+El propio binario declara explícitamente:
+> *"The network card password and WiFi are independent and must be initialized separately."*
+
+1. **Contraseña del Hotspot Wi-Fi (AP)**:
+   - Longitud permitida: **6 a 16 caracteres** (`"Password length cannot be less than 6"`, `"Password length cannot be greater than 16"`).
+   - Contraseñas de fábrica habituales presentes en la app: **`88888888`** / **`12345678`**.
+2. **Contraseña de la tarjeta / configuración avanzada (`checkPwd` / Safe Mode)**:
+   - Longitud máxima: **8 caracteres** (`"The maximum password length is 8"`).
+   - Se solicita al entrar en configuración de hardware, cambios de red o secciones protegidas de la tarjeta.
+   - **Flujo challenge-response verificado**:
+     1. El cliente envía `RHXCommand::intoSafeMode` (`0x4508aa8`): `AA 55 AA 55 00 00 0E 01 04`.
+     2. El controlador responde con un bloque cifrado.
+     3. En `RHXCommand::checkPwd` (`0x4508b34`), la app elimina los 9 bytes de cabecera y 1 de cola, **descifra** el challenge con `RHXCrypto::crypto(..., mode=1)`, conserva los 4 bytes del reto, añade `[pwd_len:u8] + pwd_utf8`, rellena con `0x00` a múltiplo de 8 bytes y lo **cifra** con `RHXCrypto::crypto(..., mode=0)` para enviarlo de vuelta.
+
+### 5.3 Cifrado `RHXCrypto` (`0x450c3a4`)
+- Cifrador por bloques de **64 bits (8 bytes)** (`uint32_t v0, v1`), tipo **RC5** con rotaciones dependientes de los datos (`ROTL`/`ROTR` con máscara `w - 1`):
+  - Whitening inicial: `v0 += 0x8C546EC0`, `v1 += 0xEFC58278`.
+  - Bucle de rondas sobre la tabla de subclaves fija en `.rodata` (`0x4045f50`).
+- Solo se aplica a comandos sensibles (contraseñas, cambio de SSID/Wi-Fi, handshake de modo seguro); **no** cifra los comandos normales BLE ni el envío de frames (`sendByBluetooth`).
+
+---
+
+## 6. Análisis de compatibilidad con Orfanik
+
+### 6.1 Qué comparte con la arquitectura actual de Orfanik
 Orfanik (`LoyBleManager` + `LedProtocolKind`) ya soporta múltiples familias sobre BLE (`LOY_YSTP`, `LOY_FA02`, `IPIXEL`) usando:
 - Escaneo BLE y conexión GATT con negociación de MTU (`requestMtu(517)`).
 - Escritura fragmentada por chunks y suscripción a notificaciones (`0x2902` = `01 00`).
 - Abstracción de capacidades por protocolo (`DeviceCapabilities` en `LedViewModel`).
 
-### 5.2 Brechas y trabajo necesario para soportar mochilas RHXPlus
+### 6.2 Brechas y trabajo necesario para soportar mochilas RHXPlus
 
 | Área | Estado actual en Orfanik | Qué falta para RHXPlus |
 |---|---|---|
@@ -106,5 +144,5 @@ Orfanik (`LoyBleManager` + `LedProtocolKind`) ya soporta múltiples familias sob
 | **Contenedor de programa (`GenerateData`)** | Usa RGB24 / GIF89a directo | **Pendiente de completar**: el cuerpo interno de `GenerateData::generate` (`0x43d5164`, ~2 KB de máquina de estados con `RHXScreen`/`RHXProgram`/`RHXInfo`) define la cabecera de programa (resolución, coordenadas de `RHXRect`, velocidad, efecto, fuente y frames comprimidos con RLE `0xA5`). Se recomienda capturar 1 envío real por **Bluetooth HCI snoop** en Android o decompilar `GenerateData::generate` por completo para validar la cabecera exacta de `RHXPlus` |
 | **Dimensiones y capacidades** | `32×16`, `32×32`, `64×64` | Confirmar en hardware real la resolución exacta de la mochila RHXPlus (habitualmente `32×32`, `48×48` o `64×64`) y el rango válido de brillo (`0x0A`) |
 
-### 5.3 Conclusión de viabilidad
+### 6.3 Conclusión de viabilidad
 La integración es **totalmente viable** sin servidor ni nube propietaria: el transporte BLE de RHXPlus va **en claro**, usa framing Big-Endian sencillo (`AA 55 AA 55 00 00 ... 04`) y el protocolo de fragmentación (`DC 02` / `DC 04`) más los comandos de energía, brillo, reloj y lectura ya quedaron completamente documentados. Para completar el envío de imágenes/GIFs/texto con 100 % de fidelidad en hardware real, el siguiente paso recomendado es obtener una captura **HCI snoop** de un envío desde `com.rhxled.led_cp` hacia la mochila física (o completar el desensamblado de `GenerateData::generate`) para fijar los bytes exactos de la cabecera de programa.
