@@ -50,25 +50,14 @@ object RhxProtocol {
         write(0x04)
     }.toByteArray()
 
-    /** `RHXCommand::powerOn` (cmd_powerOn(false)): `0D` + 9×FF. */
-    fun powerOn(): ByteArray = header().apply {
-        write(0x0D)
-        repeat(9) { write(0xFF) }
-        write(0x04)
-    }.toByteArray()
+    /** `powerOnImmediately`: `08`. (`0D …` es la programación horaria, no un encendido directo.) */
+    fun powerOn(): ByteArray = header().apply { write(0x08); write(0x04) }.toByteArray()
 
-    /** `RHXCommand::powerOff` (cmd_powerDown(false)). */
-    fun powerOff(): ByteArray = header().apply {
-        write(0x0D)
-        repeat(4) { write(0x00) }
-        repeat(4) { write(0xFF) }
-        write(0x00)
-        write(0x04)
-    }.toByteArray()
+    /** `powerOffImmediately`: `09`. */
+    fun powerOff(): ByteArray = header().apply { write(0x09); write(0x04) }.toByteArray()
 
-    /** `powerOnImmediately` / `powerOffImmediately`. */
-    fun powerOnImmediately(): ByteArray = header().apply { write(0x08); write(0x04) }.toByteArray()
-    fun powerOffImmediately(): ByteArray = header().apply { write(0x09); write(0x04) }.toByteArray()
+    /** Programación horaria (`0D …`); no usar para encender/apagar directo. */
+    fun powerSchedule(bytes: ByteArray): ByteArray = header().apply { write(0x0D); write(bytes); write(0x04) }.toByteArray()
 
     /** Nivel 1..16 → byte `0xEF + nivel` (`cmd_setBright(0xFF - index)`). */
     fun setBrightness(percent: Int): ByteArray {

@@ -27,8 +27,8 @@ class RhxProtocolTest {
 
     @Test
     fun basicCommands_matchDisassembly() {
-        assertEquals("AA 55 AA 55 00 00 0D FF FF FF FF FF FF FF FF FF 04", hex(RhxProtocol.powerOn()))
-        assertEquals("AA 55 AA 55 00 00 0D 00 00 00 00 FF FF FF FF 00 04", hex(RhxProtocol.powerOff()))
+        assertEquals("AA 55 AA 55 00 00 08 04", hex(RhxProtocol.powerOn()))
+        assertEquals("AA 55 AA 55 00 00 09 04", hex(RhxProtocol.powerOff()))
         assertEquals("AA 55 AA 55 00 00 83 04", hex(RhxProtocol.readVersion()))
         assertEquals("AA 55 AA 55 00 00 82 04", hex(RhxProtocol.readSetting()))
         assertEquals("AA 55 AA 55 00 00 FF 04", hex(RhxProtocol.ask()))
