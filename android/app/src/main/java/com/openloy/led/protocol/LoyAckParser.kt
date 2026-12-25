@@ -146,8 +146,18 @@ class LoyAckParser {
             val text = value.toString(Charsets.US_ASCII)
             val parts = text.split(",")
             if (parts.size >= 4) {
-                LoyRxEvent.DeviceInfoAck(
-                    sno,
+                val isModelFirstFormat = parts[1].contains("#") ||
+                    parts[2].startsWith("V", ignoreCase = true) ||
+                    parts[3] in setOf("server", "tc", "pwd", "remote", "car_linkage", "power")
+                val info = if (isModelFirstFormat) {
+                    DevInfo(
+                        idDev = parts[0],
+                        version = parts[2],
+                        model = parts[1],
+                        expend = parts.drop(3).joinToString(","),
+                        cid = parts.getOrElse(5) { "" }
+                    )
+                } else {
                     DevInfo(
                         idDev = parts[0],
                         version = "${parts[1]}_${parts[2]}",
@@ -155,7 +165,8 @@ class LoyAckParser {
                         expend = parts.getOrElse(4) { "" },
                         cid = parts.getOrElse(5) { "" }
                     )
-                )
+                }
+                LoyRxEvent.DeviceInfoAck(sno, info)
             } else null
         }
         LoyTags.PARAM_DEV -> {

@@ -627,6 +627,7 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
         val isSquareOrTall = h >= 32
         val label = when {
             isRhx -> "Mochila RHXPlus (${w}×${h})"
+            isLoy && isSquareOrTall -> "Mochila LOY (${w}×${h})"
             kind == LedProtocolKind.UNKNOWN -> if (isSquareOrTall) "Vista previa Mochila (${w}×${h})" else "Vista previa Gorra (${w}×${h})"
             !isSquareOrTall && w >= h * 2 -> "Gorra / Banda LED (${w}×${h})"
             isSquareOrTall -> "Mochila / Panel LED (${w}×${h})"
@@ -776,11 +777,23 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun loySetTimeFrame(): ByteArray {
+        val cal = java.util.Calendar.getInstance()
+        return protocol.setTime(
+            year = cal.get(java.util.Calendar.YEAR),
+            month = cal.get(java.util.Calendar.MONTH) + 1,
+            day = cal.get(java.util.Calendar.DAY_OF_MONTH),
+            hour = cal.get(java.util.Calendar.HOUR_OF_DAY),
+            minute = cal.get(java.util.Calendar.MINUTE),
+            second = cal.get(java.util.Calendar.SECOND)
+        )
+    }
+
     fun syncClock() {
         when {
             isRhxActive() -> sendRhxCommand(RhxProtocol.syncTime())
             ble.protocolKind.value == LedProtocolKind.IPIXEL -> ble.sendFrame(IPixelProtocol.setTime())
-            else -> ble.sendFrame(protocol.setSync(0))
+            else -> ble.sendFrame(loySetTimeFrame())
         }
         notifyStatus("Hora sincronizada")
     }
@@ -791,7 +804,21 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
         if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
             ble.sendFrame(IPixelProtocol.setDiyMode(IPixelProtocol.DIY_ENTER_NO_CLEAR))
         } else {
-            ble.sendFrame(protocol.setGameEnter(GameId.GRAFFITI.id))
+            val w = panelWidth()
+            val h = panelHeight()
+            val clearYstp = YstpEncoder.encodeRgbFrame(w, h, IntArray(w * h), gamma = 1.0f)
+            val clearFrames = programBuilder.buildImageProgram(
+                mediaBytes = clearYstp,
+                width = w,
+                height = h,
+                idPro = 1,
+                saveToFlash = true,
+                timeStay = 0
+            )
+            viewModelScope.launch {
+                ble.sendFramesSuspend(clearFrames, interFrameDelayMs = 20L)
+                ble.sendFrame(protocol.setGameEnter(GameId.GRAFFITI.id))
+            }
         }
     }
 
@@ -960,7 +987,19 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             val w = _drawWidth.value
             val h = _drawHeight.value
-            ble.sendFrame(protocol.setRtDrawRect(0x000000, 0, 0, w - 1, h - 1, expectAck = false))
+            val clearYstp = YstpEncoder.encodeRgbFrame(w, h, blank, gamma = 1.0f)
+            val clearFrames = programBuilder.buildImageProgram(
+                mediaBytes = clearYstp,
+                width = w,
+                height = h,
+                idPro = 1,
+                saveToFlash = true,
+                timeStay = 0
+            )
+            viewModelScope.launch {
+                ble.sendFramesSuspend(clearFrames, interFrameDelayMs = 20L)
+                ble.sendFrame(protocol.setRtDrawRect(0x000000, 0, 0, w - 1, h - 1, expectAck = false))
+            }
         }
     }
 
@@ -1036,11 +1075,26 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
             )
             uploadIpMedia(packets, statusMsg = "Animación nativa: ${preset.name}")
         } else {
-            val firstFrame = preset.renderFrame(0, w, h)
-            val bmp = PixelLibrary.pixelsToBitmap(firstFrame, w, h)
-            sendBitmapAsYstp(bmp, idPro = slot, saveToFlash = saveToSlot, applyGamma = false)
-            _activeAnimationId.value = null
-            notifyStatus("Animación: ${preset.name}")
+            val frameDelayMs = effectiveFrameDelayMs(preset.fps)
+            val gifFrames = (0 until preset.frameCount).map { idx ->
+                val base = preset.renderFrame(idx, w, h)
+                val withFx = PixelLibrary.applyEffectModifier(base, w, h, effect, idx)
+                val withBorder = PixelLibrary.applyBorderFrame(withFx, w, h, border, idx)
+                Gif89Encoder.Frame(withBorder, delayMs = frameDelayMs)
+            }
+            val gifBytes = Gif89Encoder.encode(w, h, gifFrames, loopForever = true)
+            val animDurationSec = ((gifFrames.size * frameDelayMs + 999) / 1000).coerceIn(3, 60)
+            val frames = programBuilder.buildImageProgram(
+                mediaBytes = gifBytes,
+                width = w,
+                height = h,
+                idPro = slot,
+                saveToFlash = true,
+                timeStay = 0,
+                timeSync = animDurationSec
+            )
+            uploadFrames(frames)
+            notifyStatus("Animación LOY: ${preset.name}")
         }
     }
 
@@ -1266,6 +1320,83 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
+        if (ble.protocolKind.value == LedProtocolKind.LOY) {
+            _uploadProgress.value = 0f
+            liveLoopJob = viewModelScope.launch {
+                val frameDelayMs = effectiveFrameDelayMs(5).coerceIn(150, 500)
+                val maxTotalFrames = 80
+                val perStepBudget = (maxTotalFrames / items.size.coerceAtLeast(1)).coerceIn(6, 32)
+                val gifFrames = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                    val out = mutableListOf<Gif89Encoder.Frame>()
+                    for (step in items) {
+                        val targetHoldFrames = ((step.durationSec.coerceIn(1, 30) * 1000) / frameDelayMs)
+                            .coerceIn(2, perStepBudget)
+                        val stepBitmaps = when (step) {
+                            is ChainItem.AnimationStep -> {
+                                val preset = PixelLibrary.ANIMATIONS.firstOrNull { it.id == step.presetId }
+                                    ?: PixelLibrary.EYE_PRESETS.firstOrNull { it.id == step.presetId }
+                                if (preset != null) {
+                                    (0 until targetHoldFrames).map { f ->
+                                        val srcIdx = f % preset.frameCount
+                                        val base = preset.renderFrame(srcIdx, w, h)
+                                        PixelLibrary.applyEffectModifier(base, w, h, step.effect, srcIdx)
+                                    }
+                                } else emptyList()
+                            }
+                            is ChainItem.TextStep -> {
+                                val frame = MediaUtils.bitmapToRgbArray(
+                                    MediaUtils.renderTextBitmap(step.text, w, h, step.colorRgb)
+                                )
+                                List(targetHoldFrames) { frame }
+                            }
+                            else -> {
+                                val frame = PixelLibrary.applyEffectModifier(
+                                    renderChainStepFrame(step, 0, w, h), w, h, step.effect, 0
+                                )
+                                List(targetHoldFrames) { frame }
+                            }
+                        }
+                        if (stepBitmaps.isEmpty()) continue
+                        if (out.isNotEmpty() && step.transition != ChainTransition.NONE) {
+                            val prevFrame = out.last().pixels
+                            val firstNext = stepBitmaps.first()
+                            out.add(
+                                Gif89Encoder.Frame(
+                                    PixelLibrary.renderTransitionFrame(prevFrame, firstNext, w, h, step.transition, 0.5f),
+                                    delayMs = frameDelayMs
+                                )
+                            )
+                        }
+                        stepBitmaps.forEach { px ->
+                            out.add(Gif89Encoder.Frame(px, delayMs = frameDelayMs))
+                        }
+                    }
+                    out
+                }
+                if (gifFrames.isEmpty()) {
+                    _uploadProgress.value = null
+                    notifyStatus("No se pudo compilar la secuencia")
+                    return@launch
+                }
+                val gifBytes = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                    Gif89Encoder.encode(w, h, gifFrames, loopForever = true)
+                }
+                val totalSec = ((gifFrames.size * frameDelayMs + 999) / 1000).coerceIn(5, 120)
+                val frames = programBuilder.buildImageProgram(
+                    mediaBytes = gifBytes,
+                    width = w,
+                    height = h,
+                    idPro = 1,
+                    saveToFlash = true,
+                    timeStay = totalSec,
+                    timeSync = totalSec
+                )
+                uploadFrames(frames)
+                notifyStatus("Secuencia LOY enviada (${gifFrames.size} frames)")
+            }
+            return
+        }
+
         liveLoopJob = viewModelScope.launch {
             var prev: IntArray? = null
             var idx = 0
@@ -1460,8 +1591,14 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
             }
             notifyStatus("Reloj (estilo $safeStyle) activado")
         } else {
-            ble.sendFrame(protocol.setAniNumClock(fmt = style))
-            notifyStatus("Reloj (estilo ${style + 1}) activado")
+            viewModelScope.launch {
+                ble.sendFramesSuspend(
+                    listOf(loySetTimeFrame()),
+                    interFrameDelayMs = 60L
+                )
+                ble.sendFrame(protocol.setAniNumClock(fmt = style))
+            }
+            notifyStatus("Reloj LOY activado y sincronizado")
         }
     }
 
@@ -1535,7 +1672,14 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
             }
             notifyStatus("Cronómetro iniciado")
         } else {
-            ble.sendFrame(protocol.setAniNumStopwatch())
+            viewModelScope.launch {
+                ble.sendFramesSuspend(
+                    listOf(protocol.setAniNumStopwatch()),
+                    interFrameDelayMs = 80L
+                )
+                ble.sendFrame(protocol.setGameOpt(GameOpt.START, expectAck = false))
+            }
+            notifyStatus("Cronómetro iniciado")
         }
     }
 
@@ -1608,7 +1752,14 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
             }
             notifyStatus("Cuenta atrás: $minutes min")
         } else {
-            ble.sendFrame(protocol.setAniNumTimer(0, minutes.coerceIn(0, 59), 0))
+            viewModelScope.launch {
+                ble.sendFramesSuspend(
+                    listOf(protocol.setAniNumTimer(0, minutes.coerceIn(0, 59), 0)),
+                    interFrameDelayMs = 80L
+                )
+                ble.sendFrame(protocol.setGameOpt(GameOpt.START, expectAck = false))
+            }
+            notifyStatus("Temporizador iniciado: ${minutes.coerceIn(0, 59)} min")
         }
     }
 
@@ -1719,24 +1870,20 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
         teamBColor: Int = 0x00E5FF
     ) {
         stopActiveLoop()
-        if (isRhxActive() || ble.protocolKind.value == LedProtocolKind.IPIXEL) {
-            val w = panelWidth()
-            val h = panelHeight()
-            val frame = MediaUtils.renderScoreboardFrame(
-                red = red,
-                blue = blue,
-                width = w,
-                height = h,
-                teamAName = teamAName,
-                teamBName = teamBName,
-                teamAColor = teamAColor,
-                teamBColor = teamBColor
-            )
-            sendFullPixels(frame, w, h)
-            if (isRhxActive()) notifyStatus("Marcador $teamAName $red:$blue $teamBName")
-        } else {
-            ble.sendFrame(protocol.setAniNumScore(red, blue))
-        }
+        val w = panelWidth()
+        val h = panelHeight()
+        val frame = MediaUtils.renderScoreboardFrame(
+            red = red,
+            blue = blue,
+            width = w,
+            height = h,
+            teamAName = teamAName,
+            teamBName = teamBName,
+            teamAColor = teamAColor,
+            teamBColor = teamBColor
+        )
+        sendFullPixels(frame, w, h)
+        notifyStatus("Marcador $teamAName $red:$blue $teamBName")
     }
 
     fun showSolidColor(colorRgb: Int) {
@@ -1797,7 +1944,8 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
         }
         val rgb = MediaUtils.bitmapToRgbArray(bitmap)
         val gamma = if (applyGamma) 1.6f else 1.0f
-        val ystp = YstpEncoder.encodeRgbFrame(bitmap.width, bitmap.height, rgb, gamma = gamma)
+        val flipY = ble.protocolKind.value == LedProtocolKind.LOY && panelHeight() >= 32
+        val ystp = YstpEncoder.encodeRgbFrame(bitmap.width, bitmap.height, rgb, gamma = gamma, flipY = flipY)
         val frames = programBuilder.buildImageProgram(
             mediaBytes = ystp,
             width = panelWidth(),
@@ -1808,7 +1956,7 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
         uploadFrames(frames)
     }
 
-    fun sendRawGif(gifBytes: ByteArray, idPro: Int = 1, saveToFlash: Boolean = false) {
+    fun sendRawGif(gifBytes: ByteArray, idPro: Int = 1, saveToFlash: Boolean = true) {
         stopActiveLoop()
         if (isRhxActive()) {
             val w = panelWidth()
@@ -1983,20 +2131,65 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val frames = programBuilder.buildTextProgram(
+        // LOY: render exact preview (font, gradient, colors, borders, transitions) as YSTP01/GIF
+        // so the display matches the preview pixel-for-pixel on stock firmware.
+        val (stripW, strip) = PixelLibrary.renderTextStrip(
             text = text,
-            width = w,
             height = h,
+            font = font,
             colorRgb = colorRgb,
             bgColorRgb = bgColorRgb,
-            fontSize = h.coerceAtMost(32),
-            scrollMode = scrollMode,
-            speed = speed,
+            endColorRgb = endColorRgb
+        )
+        val isStaticPlain = scrollMode == TextScrollMode.STATIC &&
+            effect == LedEffectModifier.NONE &&
+            border == LedBorderStyle.NONE
+        if (isStaticPlain) {
+            val bmp = PixelLibrary.pixelsToBitmap(strip, stripW.coerceAtLeast(1), h)
+            val scaled = MediaUtils.scaleCenterFit(bmp, w, h)
+            sendBitmapAsYstp(scaled, idPro = idPro, saveToFlash = true, applyGamma = false)
+            notifyStatus("Texto enviado a LOY")
+            return
+        }
+        val frameDelayMs = (240 - speed.coerceIn(1, 20) * 9).coerceIn(60, 220)
+        val scrollSpan = (stripW + w).coerceAtLeast(16)
+        val stepPx = if (scrollMode == TextScrollMode.LEFT || scrollMode == TextScrollMode.RIGHT) {
+            ((scrollSpan + 39) / 40).coerceAtLeast(2)
+        } else {
+            1
+        }
+        val totalSteps = when (scrollMode) {
+            TextScrollMode.LEFT, TextScrollMode.RIGHT -> ((scrollSpan + stepPx - 1) / stepPx).coerceIn(12, 45)
+            TextScrollMode.TOP, TextScrollMode.DOWN -> (h + 6).coerceIn(12, 24)
+            else -> 14
+        }
+        val gifFrames = (0 until totalSteps).map { step ->
+            val base = PixelLibrary.renderTextTransitionFrame(
+                stripW = stripW,
+                stripPixels = strip,
+                viewW = w,
+                viewH = h,
+                mode = scrollMode,
+                step = step * stepPx,
+                bgColorRgb = bgColorRgb
+            )
+            val withFx = PixelLibrary.applyEffectModifier(base, w, h, effect, step, colorRgb)
+            val withBorder = PixelLibrary.applyBorderFrame(withFx, w, h, border, step)
+            Gif89Encoder.Frame(withBorder, delayMs = frameDelayMs)
+        }
+        val gifBytes = Gif89Encoder.encode(w, h, gifFrames, loopForever = true)
+        val animDurationSec = ((totalSteps * frameDelayMs + 999) / 1000).coerceIn(10, 60)
+        val frames = programBuilder.buildImageProgram(
+            mediaBytes = gifBytes,
+            width = w,
+            height = h,
             idPro = idPro,
-            saveToFlash = saveToFlash
+            saveToFlash = true,
+            timeStay = animDurationSec,
+            timeSync = animDurationSec
         )
         uploadFrames(frames)
-        notifyStatus("Texto enviado")
+        notifyStatus("Texto animado enviado a LOY (${scrollMode.label})")
     }
 
     fun sendQrCode(content: String, idPro: Int = 1, saveToFlash: Boolean = true): Bitmap? {

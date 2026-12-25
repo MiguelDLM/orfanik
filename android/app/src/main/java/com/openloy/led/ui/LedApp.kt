@@ -2892,6 +2892,7 @@ private fun ExtrasScreen(
     val isRhythmActive by viewModel.isRhythmActive.collectAsState()
     val rhythmLevels by viewModel.rhythmLevels.collectAsState()
     val score by viewModel.gameScore.collectAsState()
+    val protocolKind by viewModel.protocolKind.collectAsState()
     val context = LocalContext.current
     var rhythmStyle by remember { mutableIntStateOf(0) }
     val micPermissionLauncher = rememberLauncherForActivityResult(
@@ -2907,12 +2908,22 @@ private fun ExtrasScreen(
     var clock24h by remember { mutableStateOf(true) }
     var clockShowDate by remember { mutableStateOf(false) }
 
-    val clockStyles = listOf(
-        1 to "Digital con fecha",
-        2 to "Apilado HH / MM",
-        3 to "Marco neón",
-        4 to "Analógico"
-    )
+    val clockStyles = if (protocolKind == LedProtocolKind.LOY) {
+        listOf(
+            0 to "Diseño nativo 1",
+            1 to "Diseño nativo 2",
+            2 to "Diseño nativo 3",
+            3 to "Diseño nativo 4",
+            4 to "Diseño nativo 5"
+        )
+    } else {
+        listOf(
+            1 to "Digital con fecha",
+            2 to "Apilado HH / MM",
+            3 to "Marco neón",
+            4 to "Analógico"
+        )
+    }
     var customTimerMinutes by remember { mutableStateOf("3") }
 
     Column(
@@ -2921,45 +2932,67 @@ private fun ExtrasScreen(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        SectionCard("Estilos de Reloj") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("24h", fontSize = 12.sp)
-                    Switch(checked = clock24h, onCheckedChange = {
-                        clock24h = it
-                        viewModel.showClock(selectedClockStyle, clock24h, clockShowDate)
-                    })
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Mostrar fecha", fontSize = 12.sp)
-                    Switch(checked = clockShowDate, onCheckedChange = {
-                        clockShowDate = it
-                        viewModel.showClock(selectedClockStyle, clock24h, clockShowDate)
-                    })
-                }
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                clockStyles.forEach { (styleId, name) ->
-                    val isSel = selectedClockStyle == styleId
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (isSel) LedSurfaceElevated else Color.Transparent)
-                            .clickable {
-                                selectedClockStyle = styleId
-                                viewModel.showClock(styleId, clock24h, clockShowDate)
-                            }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+        SectionCard(if (protocolKind == LedProtocolKind.LOY) "Reloj Nativo" else "Estilos de Reloj") {
+            if (protocolKind == LedProtocolKind.LOY) {
+                Text(
+                    "El firmware stock LOY solo incluye un diseño de reloj nativo.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { viewModel.showClock(0, clock24h, clockShowDate) },
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Text("Estilo $styleId · $name", fontSize = 13.sp, fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal)
-                        if (isSel) Icon(Icons.Default.Check, null, tint = LedCyan, modifier = Modifier.size(18.dp))
+                        Text("Mostrar reloj")
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.syncClock() },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Sincronizar hora")
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("24h", fontSize = 12.sp)
+                        Switch(checked = clock24h, onCheckedChange = {
+                            clock24h = it
+                            viewModel.showClock(selectedClockStyle, clock24h, clockShowDate)
+                        })
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Mostrar fecha", fontSize = 12.sp)
+                        Switch(checked = clockShowDate, onCheckedChange = {
+                            clockShowDate = it
+                            viewModel.showClock(selectedClockStyle, clock24h, clockShowDate)
+                        })
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    clockStyles.forEach { (styleId, name) ->
+                        val isSel = selectedClockStyle == styleId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isSel) LedSurfaceElevated else Color.Transparent)
+                                .clickable {
+                                    selectedClockStyle = styleId
+                                    viewModel.showClock(styleId, clock24h, clockShowDate)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Estilo $styleId · $name", fontSize = 13.sp, fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal)
+                            if (isSel) Icon(Icons.Default.Check, null, tint = LedCyan, modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
             }
@@ -2973,35 +3006,37 @@ private fun ExtrasScreen(
             var swLabelTop by remember { mutableStateOf(true) }
             val timerPalette = listOf(0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0x00FFFF, 0xFF00FF, 0xFFFFFF)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Color", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    timerPalette.forEach { col ->
-                        val sel = swColor == col
-                        Box(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF000000L or col.toLong()))
-                                .border(if (sel) 2.dp else 1.dp, if (sel) Color.White else Color.DarkGray, CircleShape)
-                                .clickable { swColor = col }
-                        )
+                if (protocolKind != LedProtocolKind.LOY) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Color", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        timerPalette.forEach { col ->
+                            val sel = swColor == col
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF000000L or col.toLong()))
+                                    .border(if (sel) 2.dp else 1.dp, if (sel) Color.White else Color.DarkGray, CircleShape)
+                                    .clickable { swColor = col }
+                            )
+                        }
                     }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = swLabel,
-                        onValueChange = { swLabel = it.take(10) },
-                        label = { Text("Texto (opcional)") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedButton(onClick = { swLabelTop = !swLabelTop }) {
-                        Text(if (swLabelTop) "Arriba" else "Abajo", fontSize = 12.sp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = swLabel,
+                            onValueChange = { swLabel = it.take(10) },
+                            label = { Text("Texto (opcional)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(onClick = { swLabelTop = !swLabelTop }) {
+                            Text(if (swLabelTop) "Arriba" else "Abajo", fontSize = 12.sp)
+                        }
                     }
                 }
                 Row(
@@ -3039,35 +3074,37 @@ private fun ExtrasScreen(
             var cdLabelTop by remember { mutableStateOf(true) }
             val timerPalette = listOf(0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0x00FFFF, 0xFF00FF, 0xFFFFFF)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Color", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    timerPalette.forEach { col ->
-                        val sel = cdColor == col
-                        Box(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF000000L or col.toLong()))
-                                .border(if (sel) 2.dp else 1.dp, if (sel) Color.White else Color.DarkGray, CircleShape)
-                                .clickable { cdColor = col }
-                        )
+                if (protocolKind != LedProtocolKind.LOY) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Color", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        timerPalette.forEach { col ->
+                            val sel = cdColor == col
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF000000L or col.toLong()))
+                                    .border(if (sel) 2.dp else 1.dp, if (sel) Color.White else Color.DarkGray, CircleShape)
+                                    .clickable { cdColor = col }
+                            )
+                        }
                     }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = cdLabel,
-                        onValueChange = { cdLabel = it.take(10) },
-                        label = { Text("Texto (opcional)") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedButton(onClick = { cdLabelTop = !cdLabelTop }) {
-                        Text(if (cdLabelTop) "Arriba" else "Abajo", fontSize = 12.sp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = cdLabel,
+                            onValueChange = { cdLabel = it.take(10) },
+                            label = { Text("Texto (opcional)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(onClick = { cdLabelTop = !cdLabelTop }) {
+                            Text(if (cdLabelTop) "Arriba" else "Abajo", fontSize = 12.sp)
+                        }
                     }
                 }
                 Row(
@@ -3388,29 +3425,63 @@ private fun ExtrasScreen(
                 if (activeGame == GameId.TETRIS || activeGame == GameId.SNAKE) {
                     Spacer(Modifier.height(12.dp))
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(LedSurfaceElevated)
+                            .padding(12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("${activeGame?.label} · Puntos: $score", fontWeight = FontWeight.Bold)
+                        Text("${activeGame?.label} · Puntos: $score", fontWeight = FontWeight.Bold, color = LedCyan)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = { viewModel.sendGameOpt(GameOpt.START) }) { Text("Start") }
                             OutlinedButton(onClick = { viewModel.sendGameOpt(GameOpt.PAUSE) }) { Text("Pausa") }
                             OutlinedButton(onClick = { viewModel.sendGameOpt(GameOpt.EXIT) }) { Text("Salir") }
                         }
-                        IconButton(onClick = { viewModel.sendGameOpt(GameOpt.UP) }) {
-                            Icon(Icons.Default.KeyboardArrowUp, "Arriba", Modifier.size(36.dp))
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                            IconButton(onClick = { viewModel.sendGameOpt(GameOpt.LEFT) }) {
-                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Izquierda", Modifier.size(36.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(20.dp)
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                FilledTonalIconButton(
+                                    onClick = { viewModel.sendGameOpt(GameOpt.UP) },
+                                    modifier = Modifier.size(52.dp)
+                                ) {
+                                    Icon(Icons.Default.KeyboardArrowUp, "Arriba", Modifier.size(32.dp))
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(48.dp)) {
+                                    FilledTonalIconButton(
+                                        onClick = { viewModel.sendGameOpt(GameOpt.LEFT) },
+                                        modifier = Modifier.size(52.dp)
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Izquierda", Modifier.size(32.dp))
+                                    }
+                                    FilledTonalIconButton(
+                                        onClick = { viewModel.sendGameOpt(GameOpt.RIGHT) },
+                                        modifier = Modifier.size(52.dp)
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Derecha", Modifier.size(32.dp))
+                                    }
+                                }
+                                FilledTonalIconButton(
+                                    onClick = { viewModel.sendGameOpt(GameOpt.DOWN) },
+                                    modifier = Modifier.size(52.dp)
+                                ) {
+                                    Icon(Icons.Default.KeyboardArrowDown, "Abajo", Modifier.size(32.dp))
+                                }
                             }
-                            IconButton(onClick = { viewModel.sendGameOpt(GameOpt.RIGHT) }) {
-                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Derecha", Modifier.size(36.dp))
+                            if (activeGame == GameId.TETRIS) {
+                                Button(
+                                    onClick = { viewModel.sendGameOpt(GameOpt.DONE) },
+                                    modifier = Modifier.height(64.dp)
+                                ) {
+                                    Text("Rotar /\nAcción", textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontSize = 12.sp)
+                                }
                             }
-                        }
-                        IconButton(onClick = { viewModel.sendGameOpt(GameOpt.DOWN) }) {
-                            Icon(Icons.Default.KeyboardArrowDown, "Abajo", Modifier.size(36.dp))
                         }
                     }
                 }

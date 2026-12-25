@@ -45,7 +45,8 @@ object YstpEncoder {
         height: Int,
         rgbPixels: IntArray,
         gamma: Float = 1.0f,
-        lenValid: Int = width
+        lenValid: Int = width,
+        flipY: Boolean = false
     ): ByteArray {
         require(width > 0 && height > 0) { "Invalid dimensions ${width}x$height" }
         require(rgbPixels.size == width * height) { "Expected ${width * height} pixels" }
@@ -111,9 +112,10 @@ object YstpEncoder {
             }
         }
 
-        // Pixels (bottom-to-top rows)
+        // Pixels (bottom-to-top by default; top-to-bottom when flipY = true)
         var pos = 15 + paletteBytes
-        for (y in height - 1 downTo 0) {
+        val rowIndices = if (flipY) (0 until height) else (height - 1 downTo 0)
+        for (y in rowIndices) {
             val rowStart = y * width
             if (bpp == 24) {
                 for (x in 0 until width) {

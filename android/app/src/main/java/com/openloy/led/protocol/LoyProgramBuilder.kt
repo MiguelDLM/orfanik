@@ -51,6 +51,7 @@ class LoyProgramBuilder(
         typeAni: Int = 1,
         speed: Int = 10,
         timeStay: Int = 3,
+        timeSync: Int = 3,
         showNow: Boolean = true,
         cover: Boolean = true
     ): List<ByteArray> {
@@ -59,7 +60,7 @@ class LoyProgramBuilder(
         val blocks = mutableListOf<ByteArray>()
 
         // Program header (Tag 8/25, 9, 12, 28, 13, 29)
-        blocks.add(buildProgramHeader(proIdx, width, height, dataSave, cover))
+        blocks.add(buildProgramHeader(proIdx, width, height, dataSave, cover, timeSync))
 
         // Item header (Tag 9, 12, 13, 14, 20, 17 type=10)
         val itemHdr = ByteArrayOutputStream().apply {
@@ -107,11 +108,11 @@ class LoyProgramBuilder(
         val styled = ByteArrayOutputStream().apply {
             // Alignment: vertical center (1), horizontal center (1)
             write(byteArrayOf(3, 0, 1, 3, 1, 1))
-            // Color control (0x00, fg 3B LE, bg 3B LE)
+            // Color control (0x00, fg 3B RGB, bg 3B RGB)
             val colorBuf = ByteArray(7)
             colorBuf[0] = 0
-            LoyProtocol.writeU24LE(colorBuf, 1, colorRgb)
-            LoyProtocol.writeU24LE(colorBuf, 4, bgColorRgb)
+            LoyProtocol.writeRgb(colorBuf, 1, colorRgb)
+            LoyProtocol.writeRgb(colorBuf, 4, bgColorRgb)
             write(colorBuf)
             // Font control (0x01, code=1, font=0, size)
             write(byteArrayOf(1, 1, 0, fontSize.coerceIn(8, 64).toByte()))
@@ -164,20 +165,21 @@ class LoyProgramBuilder(
         width: Int,
         height: Int,
         dataSave: Int,
-        cover: Boolean
+        cover: Boolean,
+        timeSync: Int = 3
     ): ByteArray {
         val out = ByteArrayOutputStream()
         out.write(byteArrayOf((if (cover) 25 else 8).toByte(), 2, 0, proIdx.toByte()))
         out.write(tlvU8(9, 1 - dataSave))
         out.write(tlvU8(12, proIdx))
-        // Tag 28: pgm_prop (type_bg=0, mode=0 loop, count=1, time_sync=3)
+        // Tag 28: pgm_prop (type_bg=0, mode=0 loop, count=1, time_sync)
         val prop = ByteArray(8)
         prop[0] = 28
         prop[1] = 6
         prop[2] = 0
         prop[3] = 0
         LoyProtocol.writeU16LE(prop, 4, 1)
-        LoyProtocol.writeU16LE(prop, 6, 3)
+        LoyProtocol.writeU16LE(prop, 6, timeSync.coerceIn(1, 3600))
         out.write(prop)
         // Region 0 full screen (Tag 13 + Tag 29)
         out.write(tlvU8(13, 0))

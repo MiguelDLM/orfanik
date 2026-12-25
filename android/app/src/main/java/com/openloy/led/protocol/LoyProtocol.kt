@@ -124,6 +124,27 @@ class LoyProtocol(initialSno: Int = 1) {
     fun setSync(value: Int = 0): ByteArray =
         buildFrame(encodeTlv(LoyTags.SYNC, byteArrayOf(value.toByte())), LoyOpcodes.SET)
 
+    /** Tag 5: set hardware RTC date/time (year u16 LE, month, day, hour, minute, second, 0, 0). */
+    fun setTime(
+        year: Int,
+        month: Int,
+        day: Int,
+        hour: Int,
+        minute: Int,
+        second: Int
+    ): ByteArray {
+        val buf = ByteArray(9)
+        writeU16LE(buf, 0, year)
+        buf[2] = month.coerceIn(1, 12).toByte()
+        buf[3] = day.coerceIn(1, 31).toByte()
+        buf[4] = hour.coerceIn(0, 23).toByte()
+        buf[5] = minute.coerceIn(0, 59).toByte()
+        buf[6] = second.coerceIn(0, 59).toByte()
+        buf[7] = 0
+        buf[8] = 0
+        return buildFrame(encodeTlv(5, buf), LoyOpcodes.SET)
+    }
+
     /** Tag 48: enter a game or interactive mode (id + 128). */
     fun setGameEnter(gameId: Int): ByteArray =
         buildFrame(encodeTlv(LoyTags.GAME, byteArrayOf((gameId + 128).toByte())), LoyOpcodes.SET)
@@ -147,7 +168,7 @@ class LoyProtocol(initialSno: Int = 1) {
     ): ByteArray {
         val buf = ByteArray(13)
         buf[0] = 1 // type = rect
-        writeU24LE(buf, 1, colorRgb)
+        writeRgb(buf, 1, colorRgb)
         buf[4] = 0 // type_rect = 0
         writeU16LE(buf, 5, x0)
         writeU16LE(buf, 7, y0)
@@ -177,7 +198,7 @@ class LoyProtocol(initialSno: Int = 1) {
         val rowBytes = ceil(width / 8.0).toInt()
         val buf = ByteArray(12 + height * rowBytes)
         buf[0] = 0 // type = bitmap
-        writeU24LE(buf, 1, colorRgb)
+        writeRgb(buf, 1, colorRgb)
         writeU16LE(buf, 4, x0)
         writeU16LE(buf, 6, y0)
         writeU16LE(buf, 8, x1)
@@ -279,6 +300,13 @@ class LoyProtocol(initialSno: Int = 1) {
             buf[offset] = (value and 0xFF).toByte()
             buf[offset + 1] = ((value shr 8) and 0xFF).toByte()
             buf[offset + 2] = ((value shr 16) and 0xFF).toByte()
+        }
+
+        /** Writes 24-bit color in R, G, B byte order (used by RT_DRAW on LOY backpacks). */
+        fun writeRgb(buf: ByteArray, offset: Int, colorRgb: Int) {
+            buf[offset] = ((colorRgb shr 16) and 0xFF).toByte()
+            buf[offset + 1] = ((colorRgb shr 8) and 0xFF).toByte()
+            buf[offset + 2] = (colorRgb and 0xFF).toByte()
         }
 
         fun readU16LE(buf: ByteArray, offset: Int): Int =
