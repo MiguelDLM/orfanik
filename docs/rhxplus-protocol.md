@@ -157,3 +157,26 @@ Orfanik (`LoyBleManager` + `LedProtocolKind`) ya soporta múltiples familias sob
 
 ### 6.3 Conclusión de viabilidad
 La integración es **totalmente viable** sin servidor ni nube propietaria: el transporte BLE de RHXPlus va **en claro**, usa framing Big-Endian sencillo (`AA 55 AA 55 00 00 ... 04`) y el protocolo de fragmentación (`DC 02` / `DC 04`) más los comandos de energía, brillo, reloj y lectura ya quedaron completamente documentados. Para completar el envío de imágenes/GIFs/texto con 100 % de fidelidad en hardware real, el siguiente paso recomendado es obtener una captura **HCI snoop** de un envío desde `com.rhxled.led_cp` hacia la mochila física (o completar el desensamblado de `GenerateData::generate`) para fijar los bytes exactos de la cabecera de programa.
+
+---
+
+## 7. Hallazgos verificados en hardware real (`RHX8-Q1C`, `64×64`)
+
+- **Identidad (`readVersion` `0x83`)**: devuelve 3 bytes `D8 18 05` (`0xD8` = `216` = `RHX8-Q1C`, familia `cardF` / `LN882H_F`).
+- **Configuración (`readSetting` `0x82`) sobre Wi-Fi AP (`192.168.47.1:25622`)**:
+  - La mochila asigna direcciones en la subred `192.168.47.x` (AP en **`192.168.47.1:25622`**). `RhxWifiClient` sondea ahora tanto `192.168.47.1` como `192.168.4.1`.
+  - Respuesta de 84 bytes (`len=81`), `64×64`, código de escaneo **`161` (`0xA1`)** (`1/16`, `perW=64`, `perH=32`).
+  - `readSupportedFunctions` (`AC 05 ...`): responde `00 00 00 00 A5 00 A5 00 AC 05 88 00`.
+- **Negociación BLE (`AE 01`)**: el controlador responde `A5 00 A5 00 AE 01 88 07 01 F4 01 F4 01 01 00 04`, fijando un tamaño máximo de escritura BLE de **`500` bytes** (`0x01F4`) y `WriteWithResponse` para comandos y datos.
+- **Autenticación BLE**: reto `AA 55 AA 55 00 00 59 A0 08 <8B> 04`; respuesta `89 A1` cifrada con `RhxCrypto` (`RC5-32/12`); éxito `59 A1`.
+- **Control en vivo verificado**:
+  - Encendido/apagado inmediato: `08` / `09` (`0D …` corresponde a la programación horaria).
+  - Brillo: rango `0xF0..0xFF` (`0xEF + nivel`, `nivel ∈ 1..16`).
+  - ACK corto: byte único `0x88`.
+- **Flujo pull de transferencia BLE verificado en vivo**:
+  1. Inicio `78 E1`: `AA 55 AA 55 00 00 78 E1 00 00 00 00 <totalSize:u32_BE>` (16 bytes, sin `0x04`). El controlador usa ese tamaño para pedir los datos.
+  2. Solicitud del controlador: **`AA 55 AA 55 81 DC 02 <offset:u32_BE> <len:u32_BE> ... 04`** (prefijo `AA 55 AA 55`, no `A5 00 A5 00`).
+  3. Progreso: `AA 55 AA 55 81 DC 03 <offset:u32_BE> <total:u32_BE> <current:u32_BE> 04`.
+  4. Cierre: `AA 55 AA 55 81 DC 04 ... <status> ... 04` (`0x88` = OK), tras lo cual la app responde `DC 04 00 00 04`.
+- **Estado del contenedor de programa (`RhxProgramBuilder.kt`)**: el transporte BLE transfiere el 100 % de los bytes y recibe `0x88`, pero la visualización en la `RHX8-Q1C` aún requiere alinear la configuración de pantalla / árbol interno con un envío real válido para `ScanF code=161` (`1/16`, `64×32`).
+

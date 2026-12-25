@@ -118,6 +118,9 @@ class RhxAckParser {
 
     /** Tramas tipadas del controlador (con o sin prefijo de 3 bytes de modelo/versión). */
     private fun parseTyped(d: ByteArray): Pair<RhxRxEvent, Boolean>? {
+        if (d.size == 1 && u(d, 0) == 0x88) {
+            return RhxRxEvent.ShortAck to true
+        }
         val a = indexOf(d, intArrayOf(0xAA, 0x55, 0xAA, 0x55, 0x00, 0x00, 0x59))
         if (a >= 0 && d.size >= a + 8) {
             val code = u(d, a + 7)
@@ -129,22 +132,32 @@ class RhxAckParser {
                 return RhxRxEvent.AuthResult(code == 0xA1 || code == 0xA2, code) to true
             }
         }
+        // Solicitudes/estados de carga `81 DC xx`: en hardware real vienen con `AA 55 AA 55` (0x44aed60)
+        val dcBase = indexOf(d, intArrayOf(0xAA, 0x55, 0xAA, 0x55, 0x81, 0xDC))
+            .takeIf { it >= 0 }
+            ?: indexOf(d, intArrayOf(0xA5, 0x00, 0xA5, 0x00, 0x81, 0xDC))
+        if (dcBase >= 0 && d.size >= dcBase + 7) {
+            when (u(d, dcBase + 6)) {
+                0x02 -> if (d.size >= dcBase + 15) {
+                    return RhxRxEvent.FragmentRequest(u32(d, dcBase + 7), u32(d, dcBase + 11)) to true
+                }
+                0x03 -> if (d.size >= dcBase + 19) {
+                    return RhxRxEvent.UploadProgress(u32(d, dcBase + 15), u32(d, dcBase + 11)) to true
+                }
+                0x04 -> if (d.size >= dcBase + 11) {
+                    return RhxRxEvent.UploadFinished(u(d, dcBase + 10) == 0x88, u(d, dcBase + 10)) to true
+                }
+            }
+        }
         val s = indexOf(d, intArrayOf(0xA5, 0x00, 0xA5, 0x00))
         if (s < 0 || d.size < s + 7) return null
         val op = (u(d, s + 4) shl 8) or u(d, s + 5)
-        when {
-            op == 0xAE01 && d.size >= s + 14 -> return RhxRxEvent.MtuNegotiated(
+        if (op == 0xAE01 && d.size >= s + 14) {
+            return RhxRxEvent.MtuNegotiated(
                 chunkSize = (u(d, s + 8) shl 8) or u(d, s + 9),
                 cmdWriteWithResp = u(d, s + 12) == 1,
                 dataWriteWithResp = u(d, s + 13) == 1
             ) to true
-            op == 0x81DC -> {
-                when (u(d, s + 6)) {
-                    0x02 -> if (d.size >= s + 15) return RhxRxEvent.FragmentRequest(u32(d, s + 7), u32(d, s + 11)) to true
-                    0x03 -> if (d.size >= s + 19) return RhxRxEvent.UploadProgress(u32(d, s + 15), u32(d, s + 11)) to true
-                    0x04 -> if (d.size >= s + 11) return RhxRxEvent.UploadFinished(u(d, s + 10) == 0x88, u(d, s + 10)) to true
-                }
-            }
         }
         return null
     }

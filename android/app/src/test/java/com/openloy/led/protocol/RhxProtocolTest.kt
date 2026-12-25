@@ -107,8 +107,8 @@ class RhxProtocolTest {
 
     @Test
     fun clean_is16BytesWithoutTerminator() {
-        val prog = ByteArray(40) { it.toByte() }
-        assertEquals("AA 55 AA 55 00 00 78 E1 00 00 00 00 0F 10 11 12", hex(RhxProtocol.clean(prog)))
+        val prog = ByteArray(1234) { it.toByte() }
+        assertEquals("AA 55 AA 55 00 00 78 E1 00 00 00 00 00 00 04 D2", hex(RhxProtocol.clean(prog)))
     }
 
     @Test
@@ -126,9 +126,42 @@ class RhxProtocolTest {
         assertTrue(ch is RhxRxEvent.AuthChallenge)
         val ok = p.feed(bytes("AA 55 AA 55 00 00 59 A1 04")).single()
         assertEquals(RhxRxEvent.AuthResult(true, 0xA1), ok)
-        val req = p.feed(bytes("A5 00 A5 00 81 DC 02 00 00 00 10 00 00 01 F4 04")).single()
-        assertEquals(RhxRxEvent.FragmentRequest(16, 500), req)
+        val req = p.feed(bytes("AA 55 AA 55 81 DC 02 00 00 00 00 00 00 9C 00 00 00 04")).single()
+        assertEquals(RhxRxEvent.FragmentRequest(0, 0x9C00), req)
+        val reqLegacy = p.feed(bytes("A5 00 A5 00 81 DC 02 00 00 00 10 00 00 01 F4 04")).single()
+        assertEquals(RhxRxEvent.FragmentRequest(16, 500), reqLegacy)
+        assertEquals(RhxRxEvent.ShortAck, p.feed(bytes("88")).single())
         val fin = p.feed(bytes("A5 00 A5 00 81 DC 04 00 00 00 88 04")).single()
         assertEquals(RhxRxEvent.UploadFinished(true, 0x88), fin)
+    }
+
+    @Test
+    fun encodeBitplanes_packsMsbFirstPerChannelAndBit() {
+        val pixels = IntArray(8 * 2)
+        // Pixel (0, 0) = pure red 0xFF0000 -> bit 7 of byte 0 in every R plane is 0x80
+        pixels[0] = 0xFF0000
+        // Pixel (7, 0) = pure blue 0x0000FF -> bit 0 of byte 0 in every B plane is 0x01
+        pixels[7] = 0x0000FF
+        val bp = RhxProgramBuilder.encodeBitplanes(pixels, width = 8, height = 2, colorCount = 2, grey = 5)
+        assertEquals(3 * 6 * 2 * 1, bp.size)
+        assertEquals(0x80.toByte(), bp[0])   // R bit 7 row 0
+        assertEquals(0x00.toByte(), bp[1])   // R bit 7 row 1
+        assertEquals(0x01.toByte(), bp[24])  // B bit 7 row 0
+    }
+
+    @Test
+    fun programBuilder_producesRealContainerWithChecksums() {
+        val frame = IntArray(64 * 64) { if (it % 2 == 0) 0xFF0000 else 0x000000 }
+        val payload = RhxProgramBuilder.buildProgramPayload(listOf(frame), width = 64, height = 64, delayMs = 120)
+        assertTrue(payload.size > 9216)
+        assertEquals(0xFF, payload[4].toInt() and 0xFF)
+        assertEquals("00 00 00 34", hex(payload.copyOfRange(5, 9)))   // programTableOffset = 52
+        assertEquals("00 40 00 40", hex(payload.copyOfRange(9, 13)))
+        assertEquals("03 03 FC FC", hex(payload.copyOfRange(22, 26)))
+        assertEquals("00 00 00 2D", hex(payload.copyOfRange(26, 30))) // screenWriteOffset = 45
+        assertEquals("00 00 00 0C", hex(payload.copyOfRange(30, 34))) // isSpecial = 0 (no scan override)
+        val text = String(payload, Charsets.ISO_8859_1)
+        assertTrue(text.contains("P-R)HPHMSG(X-"))
+        assertEquals(16, RhxProtocol.clean(payload).size)
     }
 }

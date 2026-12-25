@@ -49,7 +49,7 @@ class RhxWifiClient {
                 udp.broadcast = true
                 udp.soTimeout = 350
                 val payload = RhxProtocol.udpSearch(udp.localPort)
-                val targets = listOf("255.255.255.255", RhxProtocol.DEFAULT_AP_IP)
+                val targets = listOf("255.255.255.255") + RhxProtocol.AP_CANDIDATE_IPS
                 for (target in targets) {
                     runCatching {
                         val addr = InetAddress.getByName(target)
@@ -76,19 +76,21 @@ class RhxWifiClient {
             // Ignorar si no hay red UDP disponible
         }
 
-        // Sonda TCP rápida al AP directo típico ESP32 (192.168.4.1:25622)
-        if (!found.containsKey(RhxProtocol.DEFAULT_AP_IP)) {
-            val reachable = runCatching {
-                Socket().use { s ->
-                    s.connect(InetSocketAddress(RhxProtocol.DEFAULT_AP_IP, RhxProtocol.TCP_PORT), 400)
+        // Sonda TCP rápida a los AP directos conocidos (192.168.47.1 / 192.168.4.1 en :25622)
+        for (candidateIp in RhxProtocol.AP_CANDIDATE_IPS) {
+            if (!found.containsKey(candidateIp)) {
+                val reachable = runCatching {
+                    Socket().use { s ->
+                        s.connect(InetSocketAddress(candidateIp, RhxProtocol.TCP_PORT), 400)
+                    }
+                    true
+                }.getOrDefault(false)
+                if (reachable) {
+                    found[candidateIp] = DiscoveredWifiPanel(
+                        ip = candidateIp,
+                        label = "Mochila RHXPlus AP ($candidateIp)"
+                    )
                 }
-                true
-            }.getOrDefault(false)
-            if (reachable) {
-                found[RhxProtocol.DEFAULT_AP_IP] = DiscoveredWifiPanel(
-                    ip = RhxProtocol.DEFAULT_AP_IP,
-                    label = "Mochila RHXPlus AP (${RhxProtocol.DEFAULT_AP_IP})"
-                )
             }
         }
 

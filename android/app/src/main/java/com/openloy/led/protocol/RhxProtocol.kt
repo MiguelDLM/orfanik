@@ -12,7 +12,9 @@ import java.util.Calendar
 object RhxProtocol {
 
     const val TCP_PORT = 25622
-    const val DEFAULT_AP_IP = "192.168.4.1"
+    /** AP verificado en `RHX8-Q1C` (`192.168.47.1`); también se sondea `192.168.4.1`. */
+    const val DEFAULT_AP_IP = "192.168.47.1"
+    val AP_CANDIDATE_IPS = listOf("192.168.47.1", "192.168.4.1")
     const val ESCAPE_BYTE: Byte = 0xA5.toByte()
 
     private fun ByteArrayOutputStream.writeBe(value: Int, byteCount: Int) {
@@ -159,13 +161,14 @@ object RhxProtocol {
 
     /**
      * `RHXCommand::clean(generatedData)`: inicia la carga. 16 bytes, SIN `0x04` final.
-     * Incluye los bytes 15..18 del programa generado.
+     * En hardware real (`RHX8-Q1C`), la mochila usa estos 4 bytes como la longitud exacta
+     * que pedirá en `81 DC 02 <offset=0> <len>`.
      */
     fun clean(program: ByteArray): ByteArray = header().apply {
         write(0x78)
         write(0xE1)
         repeat(4) { write(0x00) }
-        for (i in 15..18) write(if (i < program.size) program[i].toInt() and 0xFF else 0)
+        writeBe(program.size, 4)
     }.toByteArray()
 
     private fun buildWifiConfigFrame(subCmd: Int, value: String): ByteArray {

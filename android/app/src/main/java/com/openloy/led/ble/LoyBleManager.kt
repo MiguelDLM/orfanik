@@ -760,16 +760,22 @@ class LoyBleManager(private val context: Context) {
                     val end = (ev.offset + ev.length).coerceAtMost(up.payload.size)
                     val start = ev.offset.coerceIn(0, end)
                     val slice = up.payload.copyOfRange(start, end)
-                    up.onProgress?.invoke(end.toFloat() / up.payload.size.toFloat())
+                    log("RHX: enviando fragmento offset=$start len=${slice.size} / total=${up.payload.size}")
                     scope.launch {
                         sendFramesSuspend(listOf(RhxProtocol.packageDataFragment(slice, ev.offset, slice.size)), 0L, false)
                     }
                 }
             }
-            is RhxRxEvent.UploadProgress -> log("RHX: progreso ${ev.current}/${ev.total}")
+            is RhxRxEvent.UploadProgress -> {
+                log("RHX: progreso ${ev.current}/${ev.total}")
+                if (ev.total > 0) {
+                    rhxUpload?.onProgress?.invoke((ev.current.toFloat() / ev.total.toFloat()).coerceIn(0f, 0.99f))
+                }
+            }
             is RhxRxEvent.UploadFinished -> {
                 log("RHX: carga finalizada ok=${ev.success} (0x${"%02X".format(ev.status)})")
                 scope.launch { sendFramesSuspend(listOf(RhxProtocol.completeConfirm()), 0L, false) }
+                if (ev.success) rhxUpload?.onProgress?.invoke(1f)
                 rhxUpload?.done?.complete(ev.success)
             }
             else -> Unit
@@ -778,9 +784,14 @@ class LoyBleManager(private val context: Context) {
 
     /** Carga controlada por el controlador: `78 E1` → `81 DC 02` (pull) → `81 DC 04`. */
     suspend fun uploadRhxProgram(payload: ByteArray, onProgress: ((Float) -> Unit)? = null): Boolean {
+        if (rhxUpload != null) {
+            log("RHX: ya hay una carga en curso, esperando a que termine")
+            return false
+        }
         val up = RhxUpload(payload, onProgress)
         rhxUpload = up
         try {
+            log("RHX: iniciando carga (78 E1), payload=${payload.size}B")
             val ok = sendFramesSuspend(listOf(RhxProtocol.clean(payload)), 0L, false)
             if (!ok) return false
             return withTimeoutOrNull(90_000L) { up.done.await() } ?: false
