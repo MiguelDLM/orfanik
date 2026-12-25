@@ -1,17 +1,18 @@
 # Orfanik
 
-Controlador Android de código abierto (`com.museovirtualnacional.orfanik`) para gorras, mochilas y paneles LED basados en **JieLi AC635N / iPixel / LOY**, con tienda remota de animaciones, editor de texto y dibujo en vivo, constructor de firmware custom y actualización OTA Dual-Bank por BLE.
+Controlador Android de código abierto (`com.museovirtualnacional.orfanik`) para gorras, mochilas y paneles LED basados en **JieLi AC635N / iPixel / LOY** y **RHXPlus (`RHX8-Q1C`, `64×64`)**, con tienda remota de animaciones, editor de texto y dibujo en vivo, recortador interactivo de imágenes, secuencias/playlists, constructor de firmware custom y actualización OTA Dual-Bank por BLE.
 
 ## Características principales
 
-- **Control BLE local 100 % sin nube propietaria**: compatible con pantallas iPixel (`32×16` / `32×32` / `64×64`) y LOY (`YSTP01`, `FA02/FA03` y `AE00/AE01/AE02`).
+- **Control BLE local 100 % sin nube propietaria**: compatible con pantallas iPixel (`32×16` / `32×32` / `64×64`), LOY (`YSTP01`, `FA02/FA03` y `AE00/AE01/AE02`) y mochilas **RHXPlus (`RHX8-Q1C`, `64×64`)** con autenticación RC5-32/12, transferencia pull `78 E1` / `81 DC` y soporte Wi-Fi AP (`192.168.47.1:25622`).
 - **Persistencia y auto-reconexión BLE**: recuerda el último dispositivo conectado y reconecta automáticamente al iniciar la app o al recuperar cobertura.
+- **Secuencia / Playlist visual en Inicio**: cuadrícula de 2 columnas con previews LED reales, eliminación rápida (`−` circular), cuadro punteado **`+`** para añadir animaciones/imágenes/texto, edición de duración y transiciones, y compilación en un único programa multiframe autónomo en mochilas RHXPlus.
 - **Galería y Tienda en línea (`store/`)**:
-  - **Animaciones**: animaciones integradas, Ojos LED y Stickers con efectos, bordes, encadenamiento con transiciones y guardado en **Memorias rápidas (Slots 1–5)** accesibles también desde el botón físico de la gorra.
-  - **En línea**: catálogo remoto de 96 animaciones (Arcade NES, Anime, Gorras Icónicas, Bandas de Rock/Metal, Festividades, Ishihara, etc.) con sincronización instantánea vía GitHub API `ETag` (`304 Not Modified`) y caché incremental por versión.
-  - **Imágenes**: subida de imágenes/GIFs propios y generador de códigos QR.
-- **Texto y Dibujo en tiempo real**: múltiples fuentes pixel-art, modos de desplazamiento, favoritos y lienzo táctil píxel a píxel.
-- **Utilidades**: relojes, cronómetro, temporizador, luz ambiental, marcador deportivo, modo ritmo con micrófono y minijuegos (en paneles LOY compatibles).
+  - **Animaciones**: animaciones integradas, Ojos LED y Stickers con slider de velocidad (`1–10`), efectos, bordes, renderizado rápido por `Bitmap` en `64×64` y guardado en **Memorias rápidas (Slots 1–5)** accesibles también desde el botón físico de la gorra.
+  - **En línea**: catálogo remoto de animaciones (Arcade NES, Anime, Gorras Icónicas, Bandas de Rock/Metal, Festividades, Ishihara, etc.) con sincronización instantánea vía GitHub API `ETag` (`304 Not Modified`) y caché incremental por versión.
+  - **Imágenes**: recortador interactivo a pantalla completa (arrastre en esquinas, proporciones, rotación 90° y regla de tercios) antes de pixelar, 25 efectos oficiales de entrada para RHXPlus, subida de GIFs y generador de códigos QR.
+- **Texto y Dibujo en tiempo real**: múltiples fuentes pixel-art, modos de desplazamiento, favoritos y lienzo táctil píxel a píxel (con sincronización debounced en RHXPlus).
+- **Utilidades**: 4 estilos de reloj a pantalla completa (sin parpadeo), **cronómetro y cuenta atrás nativos (`rectType = 5`, `Helvetica 19` con color RGB y pausa/reanudar)**, texto opcional arriba/abajo (`rectCount = 2`), luz ambiental, **marcador deportivo personalizable (nombres, colores, `−`/`+`)**, modo ritmo con micrófono y minijuegos (en paneles compatibles).
 - **Constructor de Firmware Custom (`firmware/`)**:
   - Parcheo en dispositivo de firmware **AC635N Dual-Bank OTA** con compensación CRC16 GF(2).
   - Nombre BLE exacto (sin sufijo MAC), brillo inicial configurable, logo de arranque GIF89a, botón físico multi-slot, lectura real de batería `AD_CH_VBAT` (`0x82F0`) y herramientas de diagnóstico (`0x80F0`/`0x81F0`).
