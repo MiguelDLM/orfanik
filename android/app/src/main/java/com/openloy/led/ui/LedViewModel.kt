@@ -2032,12 +2032,42 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
                 bgColorRgb = bgColorRgb,
                 endColorRgb = endColorRgb
             )
-            val bmp = PixelLibrary.pixelsToBitmap(strip, stripW.coerceAtLeast(1), h)
-            val scaled = MediaUtils.scaleCenterFit(bmp, w, h)
-            val frame = MediaUtils.bitmapToRgbArray(scaled)
-            val withFx = PixelLibrary.applyEffectModifier(frame, w, h, effect, 0)
-            val withBorder = PixelLibrary.applyBorderFrame(withFx, w, h, border, 0)
-            uploadRhxFrames(listOf(withBorder), w, h, 100, "Texto enviado a RHXPlus")
+            val isStaticPlain = scrollMode == TextScrollMode.STATIC &&
+                effect == LedEffectModifier.NONE &&
+                border == LedBorderStyle.NONE
+            if (isStaticPlain) {
+                val bmp = PixelLibrary.pixelsToBitmap(strip, stripW.coerceAtLeast(1), h)
+                val scaled = MediaUtils.scaleCenterFit(bmp, w, h)
+                val frame = MediaUtils.bitmapToRgbArray(scaled)
+                uploadRhxFrames(listOf(frame), w, h, 100, "Texto enviado a RHXPlus")
+                return
+            }
+            val frameDelayMs = (240 - speed.coerceIn(1, 20) * 9).coerceIn(60, 220)
+            val scrollSpan = (stripW + w).coerceAtLeast(16)
+            val stepPx = if (scrollMode == TextScrollMode.LEFT || scrollMode == TextScrollMode.RIGHT) {
+                ((scrollSpan + 39) / 40).coerceAtLeast(2)
+            } else {
+                1
+            }
+            val totalSteps = when (scrollMode) {
+                TextScrollMode.LEFT, TextScrollMode.RIGHT -> ((scrollSpan + stepPx - 1) / stepPx).coerceIn(12, 45)
+                TextScrollMode.TOP, TextScrollMode.DOWN -> (h + 6).coerceIn(12, 24)
+                else -> 14
+            }
+            val rhxFrames = (0 until totalSteps).map { step ->
+                val base = PixelLibrary.renderTextTransitionFrame(
+                    stripW = stripW,
+                    stripPixels = strip,
+                    viewW = w,
+                    viewH = h,
+                    mode = scrollMode,
+                    step = step * stepPx,
+                    bgColorRgb = bgColorRgb
+                )
+                val withFx = PixelLibrary.applyEffectModifier(base, w, h, effect, step, colorRgb)
+                PixelLibrary.applyBorderFrame(withFx, w, h, border, step)
+            }
+            uploadRhxFrames(rhxFrames, w, h, frameDelayMs, "Texto animado enviado a RHXPlus (${scrollMode.label})")
             return
         }
         if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
