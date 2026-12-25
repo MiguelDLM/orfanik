@@ -1,6 +1,8 @@
 package com.openloy.led.ui.components
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,11 +21,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -90,45 +96,72 @@ fun LedMatrixPreview(
             .border(1.5.dp, Color(0xFF232E42), RoundedCornerShape(16.dp))
             .padding(8.dp)
     ) {
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(winW.toFloat() / winH.toFloat())
-                .then(touchModifier)
-        ) {
-            val cellW = size.width / winW
-            val cellH = size.height / winH
-            val radius = minOf(cellW, cellH) * 0.40f
-            val glowRadius = minOf(cellW, cellH) * 0.56f
-            val offLedColor = Color(0xFF161C27)
+        if (!interactive && winW * winH >= 1024) {
+            // Fast path for high-res (e.g. 64×64) gallery thumbnails: avoids thousands of drawCircle() calls/frame
+            val img = remember(pixels, safeW, safeH, startX, startY, winW, winH) {
+                val argb = IntArray(winW * winH)
+                for (ly in 0 until winH) {
+                    val y = startY + ly
+                    val srcRow = y * safeW
+                    val dstRow = ly * winW
+                    for (lx in 0 until winW) {
+                        val idx = srcRow + startX + lx
+                        val rgb = if (idx < pixels.size) pixels[idx] else 0
+                        argb[dstRow + lx] = if (rgb == 0) 0xFF161C27.toInt() else (0xFF000000.toInt() or rgb)
+                    }
+                }
+                Bitmap.createBitmap(argb, winW, winH, Bitmap.Config.ARGB_8888).asImageBitmap()
+            }
+            Image(
+                bitmap = img,
+                contentDescription = null,
+                contentScale = ContentScale.FillBounds,
+                filterQuality = FilterQuality.None,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(winW.toFloat() / winH.toFloat())
+            )
+        } else {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(winW.toFloat() / winH.toFloat())
+                    .then(touchModifier)
+            ) {
+                val cellW = size.width / winW
+                val cellH = size.height / winH
+                val radius = minOf(cellW, cellH) * 0.40f
+                val glowRadius = minOf(cellW, cellH) * 0.56f
+                val offLedColor = Color(0xFF161C27)
 
-            for (ly in 0 until winH) {
-                val y = startY + ly
-                val cy = ly * cellH + cellH / 2f
-                val rowOffset = y * safeW
-                for (lx in 0 until winW) {
-                    val x = startX + lx
-                    val idx = rowOffset + x
-                    val rgb = if (idx < pixels.size) pixels[idx] else 0
-                    val cx = lx * cellW + cellW / 2f
-                    if (rgb == 0) {
-                        drawCircle(
-                            color = offLedColor,
-                            radius = radius * 0.85f,
-                            center = Offset(cx, cy)
-                        )
-                    } else {
-                        val lit = Color(0xFF000000L or rgb.toLong())
-                        drawCircle(
-                            color = lit.copy(alpha = 0.28f),
-                            radius = glowRadius,
-                            center = Offset(cx, cy)
-                        )
-                        drawCircle(
-                            color = lit,
-                            radius = radius,
-                            center = Offset(cx, cy)
-                        )
+                for (ly in 0 until winH) {
+                    val y = startY + ly
+                    val cy = ly * cellH + cellH / 2f
+                    val rowOffset = y * safeW
+                    for (lx in 0 until winW) {
+                        val x = startX + lx
+                        val idx = rowOffset + x
+                        val rgb = if (idx < pixels.size) pixels[idx] else 0
+                        val cx = lx * cellW + cellW / 2f
+                        if (rgb == 0) {
+                            drawCircle(
+                                color = offLedColor,
+                                radius = radius * 0.85f,
+                                center = Offset(cx, cy)
+                            )
+                        } else {
+                            val lit = Color(0xFF000000L or rgb.toLong())
+                            drawCircle(
+                                color = lit.copy(alpha = 0.28f),
+                                radius = glowRadius,
+                                center = Offset(cx, cy)
+                            )
+                            drawCircle(
+                                color = lit,
+                                radius = radius,
+                                center = Offset(cx, cy)
+                            )
+                        }
                     }
                 }
             }

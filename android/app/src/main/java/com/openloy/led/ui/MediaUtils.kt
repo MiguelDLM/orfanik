@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.net.Uri
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
@@ -13,7 +14,8 @@ import com.google.zxing.qrcode.QRCodeWriter
 data class LoadedMedia(
     val rawBytes: ByteArray,
     val isGif: Boolean,
-    val previewBitmap: Bitmap?
+    val previewBitmap: Bitmap?,
+    val originalBitmap: Bitmap? = previewBitmap
 )
 
 object MediaUtils {
@@ -23,7 +25,270 @@ object MediaUtils {
         val isGif = raw.size >= 3 && raw[0] == 'G'.code.toByte() && raw[1] == 'I'.code.toByte() && raw[2] == 'F'.code.toByte()
         val decoded = BitmapFactory.decodeByteArray(raw, 0, raw.size)
         val scaled = decoded?.let { scaleCenterFit(it, targetW, targetH) }
-        return LoadedMedia(rawBytes = raw, isGif = isGif, previewBitmap = scaled)
+        return LoadedMedia(rawBytes = raw, isGif = isGif, previewBitmap = scaled, originalBitmap = decoded)
+    }
+
+    fun rotateBitmap(src: Bitmap, rotationDeg: Int): Bitmap {
+        val norm = ((rotationDeg % 360) + 360) % 360
+        if (norm == 0) return src
+        val m = Matrix().apply { postRotate(norm.toFloat()) }
+        return Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
+    }
+
+    /**
+     * Recorta la región elegida sobre la imagen rotada de alta resolución y recién entonces
+     * la escala/pixela al tamaño exacto del panel (`targetW × targetH`).
+     */
+    fun cropRotateAndPixelate(
+        original: Bitmap,
+        targetW: Int,
+        targetH: Int,
+        rotationDeg: Int = 0,
+        offsetNormX: Float = 0f,
+        offsetNormY: Float = 0f,
+        zoom: Float = 1f
+    ): Bitmap {
+        val rotated = rotateBitmap(original, rotationDeg)
+        val rw = rotated.width.toFloat()
+        val rh = rotated.height.toFloat()
+        val aspect = targetW.toFloat() / targetH.toFloat().coerceAtLeast(1f)
+        val safeZoom = zoom.coerceIn(1f, 5f)
+        // Compute largest crop window matching panel aspect inside rotated image
+        val baseW: Float
+        val baseH: Float
+        if (rw / rh > aspect) {
+            baseH = rh
+            baseW = rh * aspect
+        } else {
+            baseW = rw
+            baseH = rw / aspect
+        }
+        val cropW = (baseW / safeZoom).coerceIn(1f, rw)
+        val cropH = (baseH / safeZoom).coerceIn(1f, rh)
+        val maxDx = (rw - cropW) / 2f
+        val maxDy = (rh - cropH) / 2f
+        val cx = rw / 2f + offsetNormX.coerceIn(-1f, 1f) * maxDx
+        val cy = rh / 2f + offsetNormY.coerceIn(-1f, 1f) * maxDy
+        val left = (cx - cropW / 2f).toInt().coerceIn(0, (rotated.width - 1).coerceAtLeast(0))
+        val top = (cy - cropH / 2f).toInt().coerceIn(0, (rotated.height - 1).coerceAtLeast(0))
+        val cw = cropW.toInt().coerceIn(1, rotated.width - left)
+        val ch = cropH.toInt().coerceIn(1, rotated.height - top)
+        val cropped = Bitmap.createBitmap(rotated, left, top, cw, ch)
+        return Bitmap.createScaledBitmap(cropped, targetW, targetH, true)
+    }
+
+    /**
+     * Renderiza 4 diseños de reloj distintos aprovechando toda la resolución del panel (esp. 64×64).
+     *  - style 0/1: Digital grande + fecha (cian / ámbar)
+     *  - style 2: Apilado HH arriba / MM abajo (máximo tamaño)
+     *  - style 3: Marco neón + hora centrada
+     *  - style 4: Analógico con esfera y manecillas reales
+     */
+    fun renderClockFrame(
+        style: Int,
+        hour: Int,
+        minute: Int,
+        day: Int,
+        month: Int,
+        width: Int,
+        height: Int,
+        showDate: Boolean = false
+    ): IntArray {
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.BLACK)
+        val hh = "%02d".format(hour)
+        val mm = "%02d".format(minute)
+        val timeText = "$hh:$mm"
+        val dateText = "%02d/%02d".format(day, month)
+        val paint = android.graphics.Paint().apply {
+            isAntiAlias = false
+            textAlign = android.graphics.Paint.Align.CENTER
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }
+        when ((style.coerceAtLeast(1) - 1) % 4) {
+            0 -> {
+                // Digital grande + fecha/barra inferior
+                paint.color = 0xFF00E5FF.toInt()
+                var ts = height * 0.50f
+                paint.textSize = ts
+                while (ts > 6f && paint.measureText(timeText) > width - 2f) {
+                    ts -= 1f; paint.textSize = ts
+                }
+                val yTime = if (height >= 48) height * 0.50f else height * 0.65f
+                canvas.drawText(timeText, width / 2f, yTime, paint)
+                if (height >= 48) {
+                    val accent = android.graphics.Paint().apply { color = 0xFFFFAB00.toInt() }
+                    canvas.drawRect(6f, height * 0.60f, width - 6f, height * 0.64f, accent)
+                    paint.color = 0xFFFFD54F.toInt()
+                    paint.textSize = (height * 0.24f).coerceAtLeast(8f)
+                    canvas.drawText(if (showDate) dateText else "%02d/%02d".format(day, month), width / 2f, height * 0.88f, paint)
+                }
+            }
+            1 -> {
+                // Apilado HH gigante arriba / MM gigante abajo
+                if (height >= 32) {
+                    paint.textSize = height * 0.52f
+                    paint.color = 0xFFFFFFFF.toInt()
+                    canvas.drawText(hh, width / 2f, height * 0.44f, paint)
+                    paint.color = 0xFF00E5FF.toInt()
+                    canvas.drawText(mm, width / 2f, height * 0.90f, paint)
+                } else {
+                    paint.color = 0xFFFFEA00.toInt()
+                    paint.textSize = height * 0.85f
+                    canvas.drawText(timeText, width / 2f, height * 0.80f, paint)
+                }
+            }
+            2 -> {
+                // Marco neón brillante + hora centrada
+                val border = android.graphics.Paint().apply {
+                    color = 0xFF76FF03.toInt()
+                    this.style = android.graphics.Paint.Style.STROKE
+                    strokeWidth = if (width >= 48) 3f else 1f
+                }
+                canvas.drawRect(2f, 2f, width - 3f, height - 3f, border)
+                paint.color = 0xFF76FF03.toInt()
+                var ts = height * 0.48f
+                paint.textSize = ts
+                while (ts > 6f && paint.measureText(timeText) > width - 10f) {
+                    ts -= 1f; paint.textSize = ts
+                }
+                val fm = paint.fontMetrics
+                canvas.drawText(timeText, width / 2f, height / 2f - (fm.ascent + fm.descent) / 2f, paint)
+            }
+            else -> {
+                // Analógico con esfera y manecillas reales
+                val cx = width / 2f
+                val cy = height / 2f
+                val r = minOf(cx, cy) - 3f
+                val ring = android.graphics.Paint().apply {
+                    color = 0xFF00E5FF.toInt()
+                    this.style = android.graphics.Paint.Style.STROKE
+                    strokeWidth = if (width >= 48) 2f else 1f
+                    isAntiAlias = false
+                }
+                canvas.drawCircle(cx, cy, r, ring)
+                val tick = android.graphics.Paint().apply { color = 0xFFFFFFFF.toInt(); strokeWidth = 2f }
+                for (i in 0 until 12) {
+                    val ang = Math.toRadians(i * 30.0 - 90.0)
+                    val inner = if (i % 3 == 0) r - 5f else r - 2.5f
+                    canvas.drawLine(
+                        (cx + Math.cos(ang) * inner).toFloat(),
+                        (cy + Math.sin(ang) * inner).toFloat(),
+                        (cx + Math.cos(ang) * r).toFloat(),
+                        (cy + Math.sin(ang) * r).toFloat(),
+                        tick
+                    )
+                }
+                val hAng = Math.toRadians(((hour % 12) + minute / 60.0) * 30.0 - 90.0)
+                val mAng = Math.toRadians(minute * 6.0 - 90.0)
+                val hPaint = android.graphics.Paint().apply { color = 0xFFFF1744.toInt(); strokeWidth = if (width >= 48) 3f else 2f }
+                val mPaint = android.graphics.Paint().apply { color = 0xFF76FF03.toInt(); strokeWidth = if (width >= 48) 2f else 1f }
+                canvas.drawLine(cx, cy, (cx + Math.cos(hAng) * (r * 0.52f)).toFloat(), (cy + Math.sin(hAng) * (r * 0.52f)).toFloat(), hPaint)
+                canvas.drawLine(cx, cy, (cx + Math.cos(mAng) * (r * 0.78f)).toFloat(), (cy + Math.sin(mAng) * (r * 0.78f)).toFloat(), mPaint)
+                canvas.drawCircle(cx, cy, 2f, tick)
+            }
+        }
+        return bitmapToRgbArray(bmp)
+    }
+
+    /** Marcador deportivo a pantalla completa con nombres y colores personalizables por equipo. */
+    fun renderScoreboardFrame(
+        red: Int,
+        blue: Int,
+        width: Int,
+        height: Int,
+        teamAName: String = "LOC",
+        teamBName: String = "VIS",
+        teamAColor: Int = 0xFF1744,
+        teamBColor: Int = 0x00E5FF
+    ): IntArray {
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.BLACK)
+        val mid = width / 2f
+        val colorA = 0xFF000000.toInt() or (teamAColor and 0xFFFFFF)
+        val colorB = 0xFF000000.toInt() or (teamBColor and 0xFFFFFF)
+        val topBarH = if (height >= 48) 3f else 2f
+        val leftBar = android.graphics.Paint().apply { color = colorA }
+        val rightBar = android.graphics.Paint().apply { color = colorB }
+        val div = android.graphics.Paint().apply { color = 0xFFFFFFFF.toInt() }
+        canvas.drawRect(0f, 0f, mid - 1f, topBarH, leftBar)
+        canvas.drawRect(mid + 1f, 0f, width.toFloat(), topBarH, rightBar)
+        canvas.drawRect(mid - 1f, 0f, mid + 1f, height.toFloat(), div)
+        canvas.drawRect(0f, height - topBarH, mid - 1f, height.toFloat(), leftBar)
+        canvas.drawRect(mid + 1f, height - topBarH, width.toFloat(), height.toFloat(), rightBar)
+
+        val paint = android.graphics.Paint().apply {
+            isAntiAlias = false
+            textAlign = android.graphics.Paint.Align.CENTER
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }
+        val showNames = height >= 48 && (teamAName.isNotBlank() || teamBName.isNotBlank())
+        if (showNames) {
+            val labelA = teamAName.trim().uppercase().take(5)
+            val labelB = teamBName.trim().uppercase().take(5)
+            var nSize = height * 0.17f
+            paint.textSize = nSize
+            val maxNameW = maxOf(paint.measureText(labelA), paint.measureText(labelB))
+            if (maxNameW > mid - 4f) {
+                nSize *= (mid - 4f) / maxNameW
+                paint.textSize = nSize
+            }
+            paint.color = colorA
+            canvas.drawText(labelA, mid / 2f, height * 0.24f, paint)
+            paint.color = colorB
+            canvas.drawText(labelB, mid + mid / 2f, height * 0.24f, paint)
+        }
+
+        val redStr = red.toString()
+        val blueStr = blue.toString()
+        var ts = if (showNames) height * 0.50f else height * 0.62f
+        paint.textSize = ts
+        val maxSide = maxOf(paint.measureText(redStr), paint.measureText(blueStr))
+        if (maxSide > mid - 4f) {
+            ts *= (mid - 4f) / maxSide
+            paint.textSize = ts
+        }
+        val fm = paint.fontMetrics
+        val centerY = if (showNames) height * 0.62f else height / 2f
+        val baseline = centerY - (fm.ascent + fm.descent) / 2f
+        paint.color = colorA
+        canvas.drawText(redStr, mid / 2f, baseline, paint)
+        paint.color = colorB
+        canvas.drawText(blueStr, mid + mid / 2f, baseline, paint)
+        return bitmapToRgbArray(bmp)
+    }
+
+    fun transformForPanel(
+        original: Bitmap,
+        targetW: Int,
+        targetH: Int,
+        rotationDeg: Int = 0,
+        cropFill: Boolean = false
+    ): Bitmap {
+        val norm = ((rotationDeg % 360) + 360) % 360
+        val rotated = if (norm != 0) {
+            val m = Matrix().apply { postRotate(norm.toFloat()) }
+            Bitmap.createBitmap(original, 0, 0, original.width, original.height, m, true)
+        } else {
+            original
+        }
+        return if (cropFill) scaleCenterCrop(rotated, targetW, targetH) else scaleCenterFit(rotated, targetW, targetH)
+    }
+
+    fun scaleCenterCrop(src: Bitmap, targetW: Int, targetH: Int): Bitmap {
+        val out = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawColor(Color.BLACK)
+        val scale = maxOf(targetW.toFloat() / src.width, targetH.toFloat() / src.height)
+        val drawW = (src.width * scale).toInt().coerceAtLeast(1)
+        val drawH = (src.height * scale).toInt().coerceAtLeast(1)
+        val resized = Bitmap.createScaledBitmap(src, drawW, drawH, true)
+        val left = (targetW - drawW) / 2f
+        val top = (targetH - drawH) / 2f
+        canvas.drawBitmap(resized, left, top, null)
+        return out
     }
 
     fun scaleCenterFit(src: Bitmap, targetW: Int, targetH: Int): Bitmap {

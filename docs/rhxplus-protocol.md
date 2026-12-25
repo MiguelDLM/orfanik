@@ -178,5 +178,64 @@ La integración es **totalmente viable** sin servidor ni nube propietaria: el tr
   2. Solicitud del controlador: **`AA 55 AA 55 81 DC 02 <offset:u32_BE> <len:u32_BE> ... 04`** (prefijo `AA 55 AA 55`, no `A5 00 A5 00`).
   3. Progreso: `AA 55 AA 55 81 DC 03 <offset:u32_BE> <total:u32_BE> <current:u32_BE> 04`.
   4. Cierre: `AA 55 AA 55 81 DC 04 ... <status> ... 04` (`0x88` = OK), tras lo cual la app responde `DC 04 00 00 04`.
-- **Estado del contenedor de programa (`RhxProgramBuilder.kt`)**: el transporte BLE transfiere el 100 % de los bytes y recibe `0x88`, pero la visualización en la `RHX8-Q1C` aún requiere alinear la configuración de pantalla / árbol interno con un envío real válido para `ScanF code=161` (`1/16`, `64×32`).
+- **Estado del contenedor de programa (`RhxProgramBuilder.kt`)**: **resuelto y verificado en hardware real** (ver Sección 8).
+
+---
+
+## 8. Formato exacto del programa verificado en vivo (`RHX8-Q1C`, `64×64`)
+
+Mediante `readProgram` (`AA 55 AA 55 00 00 AC 01 <offset:u32_BE> <len:u32_BE> 04`) sobre BLE se volcó un programa funcional real emitido por la app oficial y se reprodujo con éxito en el panel físico (`64×64` sólido y patrón de 3 barras verticales).
+
+### 8.1 Parámetros de pantalla (`ScanF code=321`)
+- La configuración funcional para este panel es **`ScanF code=321`** (`0x41`, `1/32`, `64×64`), bloque `readSetting` de **92 bytes** que comienza con `00 59 01 01 41 00 40 00 40 ...` y termina en checksum `sum(s[2:-1]) & 0xFF == 0x7F`.
+- El payload de `78 E1` debe comenzar obligatoriamente con **`0x00` seguido de `0xFF`** (`payload[0] = 0x00`, `payload[1] = 0xFF`). Omitir el `0x00` inicial desplaza toda la lectura en flash en 1 byte y provoca pantalla de error en chino.
+
+### 8.2 Estructura exacta del contenedor (`len(payload) == totalPlus1`)
+
+| Offset | Tamaño | Campo | Valor / Descripción |
+|---|---|---|---|
+| `0x00` | 1 B | Lead | `0x00` (**obligatorio** antes de `0xFF`) |
+| `0x01` | 1 B | Magic | `0xFF` |
+| `0x02..0x05` | 4 B | `progTableOffset` | BE, posición del conteo de programas `+ 2` (`0x89`) |
+| `0x06..0x09` | 4 B | `width`, `height` | `u16 BE`, `u16 BE` (`64`, `64`) |
+| `0x0A` | 1 B | Reserved | `0x00` |
+| `0x0B..0x0E` | 4 B | `jsonEnd` | BE, fin del bloque JSON `+ 2` |
+| `0x0F..0x12` | 4 B | `totalPlus1` | BE, longitud total exacta de `payload` (incluye los 4 B de suma final) |
+| `0x13..0x16` | 4 B | Flags | `03 03 FC FC` |
+| `0x17..0x1A` | 4 B | `scrWrite` | BE, offset de `readSetting` `+ 2` (`0x2D`) |
+| `0x1B..0x1E` | 4 B | `tblSize` | BE, `0x0000000C` |
+| `0x1F..0x22` | 4 B | `bpEnd` | BE, fin de bitplanes `+ 2` |
+| `0x23..0x2A` | 8 B | Reserved | `00` × 8 |
+| `0x2B..0x86` | 92 B | `readSetting` | Bloque `ScanF code=321` (92 bytes) |
+| `0x87..0xD0` | 74 B | Árbol | `ProgramTable` → `Program 0` → `Rect 0` → `Info 0` (`showStyle`: `0x00` shinning, `0x01` estático, `0x02` random, `0x13` scroll izq., `0x19` anim.; `speed`, `stop`, `frames:u16`, `unitW:u16`, `unitH:u16`, `compressed=0x00`, `dataOffset:u32`) |
+| `0xD1..` | `3 × H × ⌈W/8⌉ × F` | Bitplanes | 3 planos MSB-first por frame (`grey = 0`, 1 plano/canal) |
+| `bpEnd-2` | 1 B | Sep | `0x00` |
+| siguiente | `1 + 4 + len + 4` | Bloque JSON | `0x01`, `len:u32_BE`, `"ProPhoneMsg-R)HPHMSG(X-S-R)HPHMSG(X-" + json`, `sum(json):u32_BE` |
+| siguiente | 19 B | Tráiler | `0x00` + `A5 FF` × 5 + `00` × 8 + `0x04` |
+| últimos 4 B | 4 B | `fileSum` | `sum(payload[1 .. size-4])` en `u32 BE` |
+
+### 8.3 Mapeo físico de planos de color observado
+- Pruebas individuales de plano sólido en la mochila física `RHX8-Q1C`:
+  - **Plano 1** (`0xFF`) → **Rojo** sólido.
+  - **Plano 2** (`0xFF`) → **Verde** sólido.
+  - **Plano 0** → **Azul** (por eliminación; pendiente de confirmación visual de las 3 barras verticales).
+- `RhxProgramBuilder.encodeBitplanes` usa el orden `[B, R, G]` (`shift = 0, 16, 8`) por defecto con `grey = 0`.
+
+### 8.4 Timer / Cronómetro nativo en hardware (`rectType = 5`)
+Verificado por volcado real (`AC 01`) desde modo Pro (`mainViewEdition = 2`):
+- `Rect 0` lleva **`rectType = 0x05`** (en lugar de `0x01`).
+- En `0xD1..0xDB` se codifica el objetivo respecto al RTC interno (`syncTime` `0x07`) y el modo:
+  - `0xD1` = `0x00` (flags), `0xD2` = `0x0A`, `0xD3` = `0x01` (constante en ambos modos).
+  - `0xD4..0xDA` = `sec`, `min`, `hour`, `day`, `month (1..12)`, `dow (0..6)`, `year % 100`.
+  - **`0xDB`** = **`0x00` (`Sequential` / cronómetro, avanza)** o **`0x01` (`Countdown` / cuenta atrás, retrocede)**.
+- `0xDC` = máscara de unidades (`0x07` = `0111` = `HH:MM:SS`), seguido del atlas de 8 entradas (`H1, H2, :, M1, M2, :, S1, S2`) × 12 B con `(x, y, w, h, offset)` y los bitmaps 1-bpp de los dígitos (`0..9`) y `:`.
+- **Variante grande sin punto final (`Helvetica 19`, `63×23`) y color**:
+  - Cada dígito ocupa `146 B` (`stride = 0x92`): `4 B (w=11, h=23)` + **3 planos de 46 B (`B, R, G` en `RHX8-Q1C`)** + `4 B` de padding. Recoloreando los 3 planos se obtiene cualquier color RGB sólido en el timer nativo.
+- **Diseño compuesto `Texto + Timer` (`rectCount = 2`, verificado en vivo)**:
+  - `Program 0` (`0x8F`) declara **`rectCount = 2`**, seguido de **`rect0Off`** (`0x91..0x94`) y **`rect1Off`** (`0x95..0x98`) como regiones independientes:
+    - `Rect` geometría (4 × `u16 BE`): `rectW`, `rectH`, `x_right`, `y_top`.
+    - Ejemplo real volcado (`64×64`):
+      - `Rect 0` (`0xAB`, **Timer nativo abajo**): `rectType = 0x05`, `rectW = 63`, `rectH = 31`, `x_right = 64`, `y_top = 33` (`0x21`).
+      - `Rect 1` (`0x815`, **Texto arriba**): `rectType = 0x01`, `rectW = 64`, `rectH = 30`, `x_right = 64`, `y_top = 0`, `showStyle` (`0x01` estático / `0x13` scroll), `frames = 1`, `dataOffset = 0x0841`.
+  - **Fondo animado (`rectBgFlag = 0x07`)**: opcional en `Rect 0`, apunta a un bloque `rectBg` (`+0x20` B) con `bgFrames` y `bgDataOffset` (bitplanes multiframe ubicados tras el bloque JSON).
 

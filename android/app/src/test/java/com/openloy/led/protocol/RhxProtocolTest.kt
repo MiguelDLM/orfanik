@@ -138,30 +138,96 @@ class RhxProtocolTest {
     @Test
     fun encodeBitplanes_packsMsbFirstPerChannelAndBit() {
         val pixels = IntArray(8 * 2)
-        // Pixel (0, 0) = pure red 0xFF0000 -> bit 7 of byte 0 in every R plane is 0x80
+        // Pixel (0, 0) = pure red 0xFF0000 -> channel 1 (R in verified BRG order)
         pixels[0] = 0xFF0000
-        // Pixel (7, 0) = pure blue 0x0000FF -> bit 0 of byte 0 in every B plane is 0x01
-        pixels[7] = 0x0000FF
-        val bp = RhxProgramBuilder.encodeBitplanes(pixels, width = 8, height = 2, colorCount = 2, grey = 5)
-        assertEquals(3 * 6 * 2 * 1, bp.size)
-        assertEquals(0x80.toByte(), bp[0])   // R bit 7 row 0
-        assertEquals(0x00.toByte(), bp[1])   // R bit 7 row 1
-        assertEquals(0x01.toByte(), bp[24])  // B bit 7 row 0
+        // Pixel (7, 0) = pure green 0x00FF00 -> channel 2 (G in verified BRG order)
+        pixels[7] = 0x00FF00
+        val bp = RhxProgramBuilder.encodeBitplanes(pixels, width = 8, height = 2, colorCount = 2, grey = 0)
+        assertEquals(3 * 1 * 2 * 1, bp.size)
+        assertEquals(0x00.toByte(), bp[0]) // B row 0
+        assertEquals(0x80.toByte(), bp[2]) // R row 0
+        assertEquals(0x01.toByte(), bp[4]) // G row 0
     }
 
     @Test
     fun programBuilder_producesRealContainerWithChecksums() {
         val frame = IntArray(64 * 64) { if (it % 2 == 0) 0xFF0000 else 0x000000 }
         val payload = RhxProgramBuilder.buildProgramPayload(listOf(frame), width = 64, height = 64, delayMs = 120)
-        assertTrue(payload.size > 9216)
-        assertEquals(0xFF, payload[4].toInt() and 0xFF)
-        assertEquals("00 00 00 34", hex(payload.copyOfRange(5, 9)))   // programTableOffset = 52
-        assertEquals("00 40 00 40", hex(payload.copyOfRange(9, 13)))
-        assertEquals("03 03 FC FC", hex(payload.copyOfRange(22, 26)))
-        assertEquals("00 00 00 2D", hex(payload.copyOfRange(26, 30))) // screenWriteOffset = 45
-        assertEquals("00 00 00 0C", hex(payload.copyOfRange(30, 34))) // isSpecial = 0 (no scan override)
+        assertEquals(0x00, payload[0].toInt() and 0xFF)             // mandatory lead byte
+        assertEquals(0xFF, payload[1].toInt() and 0xFF)             // magic
+        assertEquals("00 00 00 89", hex(payload.copyOfRange(2, 6))) // progTableOffset = 0x89
+        assertEquals("00 40 00 40", hex(payload.copyOfRange(6, 10)))
+        assertEquals("03 03 FC FC", hex(payload.copyOfRange(19, 23)))
+        assertEquals("00 00 00 2D", hex(payload.copyOfRange(23, 27))) // scrWrite = 0x2D
+        assertEquals("00 00 00 0C", hex(payload.copyOfRange(27, 31))) // tblSize = 0x0C
+        // totalPlus1 matches exact payload size
+        val totalPlus1 = ((payload[15].toInt() and 0xFF) shl 24) or
+            ((payload[16].toInt() and 0xFF) shl 16) or
+            ((payload[17].toInt() and 0xFF) shl 8) or
+            (payload[18].toInt() and 0xFF)
+        assertEquals(payload.size, totalPlus1)
+        // Verify trailing 4-byte sum of payload[1 .. size-4]
+        var expectedSum = 0
+        for (i in 1 until payload.size - 4) expectedSum += payload[i].toInt() and 0xFF
+        val actualSum = ((payload[payload.size - 4].toInt() and 0xFF) shl 24) or
+            ((payload[payload.size - 3].toInt() and 0xFF) shl 16) or
+            ((payload[payload.size - 2].toInt() and 0xFF) shl 8) or
+            (payload[payload.size - 1].toInt() and 0xFF)
+        assertEquals(expectedSum, actualSum)
+        assertEquals(0x04, payload[payload.size - 5].toInt() and 0xFF)
+        assertEquals(0x01, payload[0xC3].toInt() and 0xFF) // static showStyle = 0x01 (ImageProperty.qml)
+        val scrollPayload = RhxProgramBuilder.buildProgramPayload(
+            listOf(frame), width = 64, height = 64, delayMs = 400, scrollLeft = true
+        )
+        assertEquals(0x13, scrollPayload[0xC3].toInt() and 0xFF) // scroll left showStyle = 0x13
+        assertEquals(20, scrollPayload[0xC4].toInt() and 0xFF)   // speed = 400 / 20
         val text = String(payload, Charsets.ISO_8859_1)
-        assertTrue(text.contains("P-R)HPHMSG(X-"))
+        assertTrue(text.contains("ProPhoneMsg-R)HPHMSG(X-"))
         assertEquals(16, RhxProtocol.clean(payload).size)
+    }
+
+    @Test
+    fun nativeTimerPayload_encodesRectType5AndValidChecksum() {
+        val target = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 24, 0, 8, 0)
+        }
+        val payload = RhxProgramBuilder.buildNativeTimerPayload(target, isCountdown = true, colorRgb = 0x00FF00)
+        assertEquals(0x00, payload[0].toInt() and 0xFF)
+        assertEquals(0xFF, payload[1].toInt() and 0xFF)
+        assertEquals(0x05, payload[0xA5].toInt() and 0xFF) // rectType = 5
+        assertEquals(0x01, payload[0xF3].toInt() and 0xFF) // always 0x01
+        assertEquals(0x01, payload[0xFB].toInt() and 0xFF) // isCountdown = 1
+        assertEquals(8, payload[0xF5].toInt() and 0xFF)    // minute = 8
+        assertEquals(26, payload[0xFA].toInt() and 0xFF)   // year % 100 = 26
+        val upPayload = RhxProgramBuilder.buildNativeTimerPayload(target, isCountdown = false, colorRgb = 0xFF0000)
+        assertEquals(0x01, upPayload[0xF3].toInt() and 0xFF)
+        assertEquals(0x00, upPayload[0xFB].toInt() and 0xFF) // Sequential (count UP) = 0
+        val totalPlus1 = ((payload[15].toInt() and 0xFF) shl 24) or
+            ((payload[16].toInt() and 0xFF) shl 16) or
+            ((payload[17].toInt() and 0xFF) shl 8) or
+            (payload[18].toInt() and 0xFF)
+        assertEquals(payload.size, totalPlus1)
+        var expectedSum = 0
+        for (i in 1 until payload.size - 4) expectedSum += payload[i].toInt() and 0xFF
+        val actualSum = ((payload[payload.size - 4].toInt() and 0xFF) shl 24) or
+            ((payload[payload.size - 3].toInt() and 0xFF) shl 16) or
+            ((payload[payload.size - 2].toInt() and 0xFF) shl 8) or
+            (payload[payload.size - 1].toInt() and 0xFF)
+        assertEquals(expectedSum, actualSum)
+
+        // With optional label -> rectCount = 2 (no rectBg stripes)
+        val label = IntArray(64 * 30) { 0xFF0000 }
+        val twoRect = RhxProgramBuilder.buildNativeTimerPayload(
+            target, isCountdown = true, colorRgb = 0x00FF00, bgFrame = label, labelOnTop = true
+        )
+        assertEquals(0x02, twoRect[0x8C].toInt() and 0xFF) // rectCount = 2
+        assertEquals(0x05, twoRect[0xA5].toInt() and 0xFF) // rect0 = Timer
+        var twoSum = 0
+        for (i in 1 until twoRect.size - 4) twoSum += twoRect[i].toInt() and 0xFF
+        val twoActual = ((twoRect[twoRect.size - 4].toInt() and 0xFF) shl 24) or
+            ((twoRect[twoRect.size - 3].toInt() and 0xFF) shl 16) or
+            ((twoRect[twoRect.size - 2].toInt() and 0xFF) shl 8) or
+            (twoRect[twoRect.size - 1].toInt() and 0xFF)
+        assertEquals(twoSum, twoActual)
     }
 }

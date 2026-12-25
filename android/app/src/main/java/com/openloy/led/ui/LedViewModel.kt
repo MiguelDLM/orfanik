@@ -174,6 +174,41 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
     private val _activeAnimationId = MutableStateFlow<String?>(null)
     val activeAnimationId: StateFlow<String?> = _activeAnimationId.asStateFlow()
 
+    /** Velocidad de animación global (1 = muy lento, 5 = normal, 10 = rápido). */
+    private val _animationSpeed = MutableStateFlow(4)
+    val animationSpeed: StateFlow<Int> = _animationSpeed.asStateFlow()
+    private var rhxLiveDrawJob: Job? = null
+
+    private val _timerPaused = MutableStateFlow(false)
+    val timerPaused: StateFlow<Boolean> = _timerPaused.asStateFlow()
+    private var timerMode: String? = null // "stopwatch" | "timer"
+    private var timerStartMs: Long = 0L
+    private var timerTargetMs: Long = 0L
+    private var timerFrozenSec: Long = 0L
+    private var timerAccentColor: Int = 0x00E5FF
+    private var timerLabelText: String = ""
+    private var timerLabelOnTop: Boolean = true
+
+    fun setAnimationSpeed(value: Int) {
+        _animationSpeed.value = value.coerceIn(1, 10)
+    }
+
+    private fun effectiveFrameDelayMs(baseFps: Int): Int {
+        val factor = when (_animationSpeed.value) {
+            1 -> 4.0f
+            2 -> 3.0f
+            3 -> 2.2f
+            4 -> 1.5f
+            5 -> 1.0f
+            6 -> 0.85f
+            7 -> 0.72f
+            8 -> 0.6f
+            9 -> 0.5f
+            else -> 0.4f
+        }
+        return ((1000f / baseFps.coerceAtLeast(1)) * factor).toInt().coerceIn(50, 1500)
+    }
+
     private val _chainItems = MutableStateFlow<List<ChainItem>>(
         listOf(
             ChainItem.AnimationStep(
@@ -632,12 +667,21 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
         width: Int,
         height: Int,
         delayMs: Int = 100,
-        statusMsg: String
+        statusMsg: String,
+        scrollLeft: Boolean = false,
+        showStyleOverride: Int? = null
     ) {
         _uploadProgress.value = 0f
         liveLoopJob = viewModelScope.launch {
             val payload = kotlinx.coroutines.withContext(Dispatchers.Default) {
-                RhxProgramBuilder.buildProgramPayload(frames, width, height, delayMs)
+                RhxProgramBuilder.buildProgramPayload(
+                    frames = frames,
+                    width = width,
+                    height = height,
+                    delayMs = delayMs,
+                    scrollLeft = scrollLeft,
+                    showStyleOverride = showStyleOverride
+                )
             }
             val ok = if (rhxWifi.isConnected.value) {
                 val fragments = RhxProtocol.fragmentPayload(payload)
@@ -861,6 +905,10 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
 
     fun sendRtDrawPoints(colorRgb: Int, points: List<Pair<Int, Int>>) {
         if (points.isEmpty()) return
+        if (isRhxActive()) {
+            scheduleRhxLiveDrawSync()
+            return
+        }
         if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
             val pkts = IPixelProtocol.setPixelsBatch(colorRgb, points)
             ble.sendFrames(pkts, interFrameDelayMs = 3L, useWriteWithResponse = true)
@@ -869,16 +917,45 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun scheduleRhxLiveDrawSync() {
+        rhxLiveDrawJob?.cancel()
+        rhxLiveDrawJob = viewModelScope.launch {
+            delay(220L)
+            val snap = _drawPixels.value.copyOf()
+            val w = _drawWidth.value
+            val h = _drawHeight.value
+            val payload = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                RhxProgramBuilder.buildProgramPayload(
+                    frames = listOf(snap),
+                    width = w,
+                    height = h,
+                    delayMs = 100,
+                    scrollLeft = false
+                )
+            }
+            if (rhxWifi.isConnected.value) {
+                rhxWifi.sendFragmentsWithAck(RhxProtocol.fragmentPayload(payload)) { _, _ -> }
+            } else {
+                ble.uploadRhxProgram(payload) { }
+            }
+        }
+    }
+
     fun resendDrawCanvas() {
         stopActiveLoop()
+        rhxLiveDrawJob?.cancel()
         sendFullPixels(_drawPixels.value, _drawWidth.value, _drawHeight.value)
     }
 
     fun clearScreenRect() {
         stopActiveLoop()
+        rhxLiveDrawJob?.cancel()
         pushUndoSnapshot()
-        _drawPixels.value = IntArray(_drawWidth.value * _drawHeight.value)
-        if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
+        val blank = IntArray(_drawWidth.value * _drawHeight.value)
+        _drawPixels.value = blank
+        if (isRhxActive()) {
+            uploadRhxFrames(listOf(blank), _drawWidth.value, _drawHeight.value, 100, "Pantalla limpia")
+        } else if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
             ble.sendFrame(IPixelProtocol.setDiyMode(IPixelProtocol.DIY_ENTER_CLEAR), useWriteWithResponse = true)
         } else {
             val w = _drawWidth.value
@@ -935,7 +1012,7 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
         _activeAnimationId.value = preset.id
 
         if (isRhxActive()) {
-            val frameDelayMs = (1000 / preset.fps.coerceAtLeast(1)).coerceIn(50, 350)
+            val frameDelayMs = effectiveFrameDelayMs(preset.fps)
             val frames = (0 until preset.frameCount).map { idx ->
                 val base = preset.renderFrame(idx, w, h)
                 val withFx = PixelLibrary.applyEffectModifier(base, w, h, effect, idx)
@@ -943,7 +1020,7 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
             }
             uploadRhxFrames(frames, w, h, frameDelayMs, "Animación RHXPlus: ${preset.name}")
         } else if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
-            val frameDelayMs = (1000 / preset.fps.coerceAtLeast(1)).coerceIn(50, 350)
+            val frameDelayMs = effectiveFrameDelayMs(preset.fps)
             val gifFrames = (0 until preset.frameCount).map { idx ->
                 val base = preset.renderFrame(idx, w, h)
                 val withFx = PixelLibrary.applyEffectModifier(base, w, h, effect, idx)
@@ -1212,7 +1289,38 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
 
     fun showClock(style: Int = 1, is24h: Boolean = true, showDate: Boolean = false) {
         stopActiveLoop()
-        if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
+        if (isRhxActive()) {
+            val w = panelWidth()
+            val h = panelHeight()
+            _activeAnimationId.value = "clock"
+            liveLoopJob = viewModelScope.launch {
+                var lastKey = ""
+                while (isActive) {
+                    val cal = java.util.Calendar.getInstance()
+                    val hrRaw = cal.get(java.util.Calendar.HOUR_OF_DAY)
+                    val hr = if (is24h) hrRaw else { val t = hrRaw % 12; if (t == 0) 12 else t }
+                    val min = cal.get(java.util.Calendar.MINUTE)
+                    val day = cal.get(java.util.Calendar.DAY_OF_MONTH)
+                    val month = cal.get(java.util.Calendar.MONTH) + 1
+                    val key = "$style-$hr-$min-$day-$month-$showDate"
+                    if (key != lastKey) {
+                        lastKey = key
+                        val frame = MediaUtils.renderClockFrame(style, hr, min, day, month, w, h, showDate)
+                        val payload = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                            RhxProgramBuilder.buildProgramPayload(listOf(frame), w, h, delayMs = 100, scrollLeft = false)
+                        }
+                        if (rhxWifi.isConnected.value) {
+                            rhxWifi.sendFragmentsWithAck(RhxProtocol.fragmentPayload(payload)) { _, _ -> }
+                        } else {
+                            ble.uploadRhxProgram(payload) { }
+                        }
+                    }
+                    // Only re-upload when HH:MM actually changes (avoids flash flicker!)
+                    delay(1000L)
+                }
+            }
+            notifyStatus("Reloj (estilo $style) enviado a RHXPlus")
+        } else if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
             val safeStyle = style.coerceIn(1, 4)
             viewModelScope.launch {
                 // Force-exit current clock state (b[0x8100+36] != 0) so CLOCK_INIT always re-renders the new style
@@ -1229,9 +1337,52 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun showStopwatch() {
+    private fun buildTimerLabelBg(w: Int, h: Int): IntArray? {
+        if (timerLabelText.isEmpty() || h < 48) return null
+        val stripH = 30
+        val stripBmp = MediaUtils.renderTextBitmap(timerLabelText, w, stripH, timerAccentColor)
+        return MediaUtils.bitmapToRgbArray(stripBmp)
+    }
+
+    fun showStopwatch(colorRgb: Int = 0x76FF03, labelText: String = "", labelOnTop: Boolean = true) {
         stopActiveLoop()
-        if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
+        _timerPaused.value = false
+        timerMode = "stopwatch"
+        timerAccentColor = colorRgb
+        timerLabelText = labelText.trim()
+        timerLabelOnTop = labelOnTop
+        val nowMs = System.currentTimeMillis()
+        timerStartMs = nowMs
+        if (isRhxActive()) {
+            val w = panelWidth()
+            val h = panelHeight()
+            _activeAnimationId.value = "stopwatch"
+            val now = java.util.Calendar.getInstance()
+            val payload = RhxProgramBuilder.buildNativeTimerPayload(
+                target = now,
+                isCountdown = false,
+                width = w,
+                height = h,
+                colorRgb = colorRgb,
+                bgFrame = buildTimerLabelBg(w, h),
+                labelOnTop = timerLabelOnTop
+            )
+            _uploadProgress.value = 0f
+            liveLoopJob = viewModelScope.launch {
+                // Sync RTC first so hardware stopwatch counts forward from 00:00:00
+                sendRhxCommand(RhxProtocol.syncTime(now))
+                delay(300L)
+                val ok = if (rhxWifi.isConnected.value) {
+                    rhxWifi.sendFragmentsWithAck(RhxProtocol.fragmentPayload(payload)) { s, t ->
+                        _uploadProgress.value = s.toFloat() / t.toFloat()
+                    }
+                } else {
+                    ble.uploadRhxProgram(payload) { _uploadProgress.value = it }
+                }
+                _uploadProgress.value = null
+                notifyStatus(if (ok) "Cronómetro nativo activo en RHXPlus" else "Error enviando cronómetro")
+            }
+        } else if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
             val w = panelWidth()
             val h = panelHeight()
             _activeAnimationId.value = "stopwatch"
@@ -1260,9 +1411,49 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun showTimer(minutes: Int) {
+    fun showTimer(minutes: Int, colorRgb: Int = 0x00E5FF, labelText: String = "", labelOnTop: Boolean = true) {
         stopActiveLoop()
-        if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
+        val safeMins = minutes.coerceIn(1, 180)
+        _timerPaused.value = false
+        timerMode = "timer"
+        timerAccentColor = colorRgb
+        timerLabelText = labelText.trim()
+        timerLabelOnTop = labelOnTop
+        val nowMs = System.currentTimeMillis()
+        timerTargetMs = nowMs + safeMins * 60_000L
+        if (isRhxActive()) {
+            val w = panelWidth()
+            val h = panelHeight()
+            _activeAnimationId.value = "timer"
+            val now = java.util.Calendar.getInstance()
+            val target = (now.clone() as java.util.Calendar).apply {
+                add(java.util.Calendar.MINUTE, safeMins)
+            }
+            val payload = RhxProgramBuilder.buildNativeTimerPayload(
+                target = target,
+                isCountdown = true,
+                width = w,
+                height = h,
+                colorRgb = colorRgb,
+                bgFrame = buildTimerLabelBg(w, h),
+                labelOnTop = timerLabelOnTop
+            )
+            _uploadProgress.value = 0f
+            liveLoopJob = viewModelScope.launch {
+                // Sync RTC first so hardware countdown matches exact target time
+                sendRhxCommand(RhxProtocol.syncTime(now))
+                delay(300L)
+                val ok = if (rhxWifi.isConnected.value) {
+                    rhxWifi.sendFragmentsWithAck(RhxProtocol.fragmentPayload(payload)) { s, t ->
+                        _uploadProgress.value = s.toFloat() / t.toFloat()
+                    }
+                } else {
+                    ble.uploadRhxProgram(payload) { _uploadProgress.value = it }
+                }
+                _uploadProgress.value = null
+                notifyStatus(if (ok) "Temporizador nativo: $safeMins min" else "Error enviando temporizador")
+            }
+        } else if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
             val w = panelWidth()
             val h = panelHeight()
             val totalSec = (minutes.coerceIn(1, 59)) * 60
@@ -1293,22 +1484,128 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun showScoreboard(red: Int, blue: Int) {
-        stopActiveLoop()
-        if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
-            val w = panelWidth()
-            val h = panelHeight()
-            val text = "$red:$blue"
-            val frame = PixelLibrary.renderFittedText(text, w, h, 0x00E5FF)
-            // Tint left half red, right half cyan
-            for (y in 0 until h) {
-                for (x in 0 until w) {
-                    if (frame[y * w + x] != 0) {
-                        frame[y * w + x] = if (x < w / 2 - 1) 0xFF1744 else if (x > w / 2 + 1) 0x00E5FF else 0xFFFFFF
+    fun pauseOrResumeTimer() {
+        val mode = timerMode ?: return
+        val w = panelWidth()
+        val h = panelHeight()
+        if (!_timerPaused.value) {
+            // Pause: freeze exact value and display static frame
+            _timerPaused.value = true
+            liveLoopJob?.cancel()
+            val nowMs = System.currentTimeMillis()
+            val sec = if (mode == "stopwatch") {
+                ((nowMs - timerStartMs) / 1000L).coerceAtLeast(0L)
+            } else {
+                ((timerTargetMs - nowMs + 500L) / 1000L).coerceAtLeast(0L)
+            }
+            timerFrozenSec = sec
+            val hh = (sec / 3600L) % 100L
+            val mm = (sec / 60L) % 60L
+            val ss = sec % 60L
+            val label = "%02d:%02d:%02d".format(hh, mm, ss)
+            val hasLabel = timerLabelText.isNotEmpty() && h >= 48
+            val frame = RhxProgramBuilder.renderNativeTimerStaticFrame(
+                sec = sec,
+                colorRgb = timerAccentColor,
+                width = w,
+                height = h,
+                hasLabel = hasLabel,
+                labelOnTop = timerLabelOnTop
+            )
+            if (hasLabel) {
+                val stripH = 30
+                val stripBmp = MediaUtils.renderTextBitmap(timerLabelText, w, stripH, timerAccentColor)
+                val strip = MediaUtils.bitmapToRgbArray(stripBmp)
+                val yOff = if (timerLabelOnTop) 0 else (h - stripH)
+                for (sy in 0 until stripH) {
+                    val dstRow = (yOff + sy) * w
+                    val srcRow = sy * w
+                    for (sx in 0 until w) {
+                        val px = strip[srcRow + sx]
+                        if (px != 0 && dstRow + sx in frame.indices) frame[dstRow + sx] = px
                     }
                 }
             }
+            if (isRhxActive()) {
+                uploadRhxFrames(listOf(frame), w, h, 100, "En pausa ($label)", showStyleOverride = 0x01)
+            } else {
+                sendFullPixels(frame, w, h)
+            }
+        } else {
+            // Resume from exact paused second
+            _timerPaused.value = false
+            val nowMs = System.currentTimeMillis()
+            val now = java.util.Calendar.getInstance()
+            val isCountdown = mode == "timer"
+            val target = (now.clone() as java.util.Calendar).apply {
+                if (isCountdown) {
+                    timerTargetMs = nowMs + timerFrozenSec * 1000L
+                    add(java.util.Calendar.SECOND, timerFrozenSec.toInt())
+                } else {
+                    timerStartMs = nowMs - timerFrozenSec * 1000L
+                    add(java.util.Calendar.SECOND, -timerFrozenSec.toInt())
+                }
+            }
+            if (isRhxActive()) {
+                _activeAnimationId.value = mode
+                val payload = RhxProgramBuilder.buildNativeTimerPayload(
+                    target = target,
+                    isCountdown = isCountdown,
+                    width = w,
+                    height = h,
+                    colorRgb = timerAccentColor,
+                    bgFrame = buildTimerLabelBg(w, h),
+                    labelOnTop = timerLabelOnTop
+                )
+                liveLoopJob = viewModelScope.launch {
+                    sendRhxCommand(RhxProtocol.syncTime(now))
+                    delay(300L)
+                    if (rhxWifi.isConnected.value) {
+                        rhxWifi.sendFragmentsWithAck(RhxProtocol.fragmentPayload(payload)) { _, _ -> }
+                    } else {
+                        ble.uploadRhxProgram(payload) { }
+                    }
+                    notifyStatus("Reanudado")
+                }
+            } else if (isCountdown) {
+                showTimer((timerFrozenSec / 60).toInt().coerceAtLeast(1), timerAccentColor)
+            } else {
+                showStopwatch(timerAccentColor)
+            }
+        }
+    }
+
+    fun stopTimer() {
+        _timerPaused.value = false
+        timerMode = null
+        clearScreenRect()
+        notifyStatus("Cronómetro/temporizador detenido")
+    }
+
+    fun showScoreboard(
+        red: Int,
+        blue: Int,
+        teamAName: String = "LOC",
+        teamBName: String = "VIS",
+        teamAColor: Int = 0xFF1744,
+        teamBColor: Int = 0x00E5FF
+    ) {
+        stopActiveLoop()
+        if (isRhxActive() || ble.protocolKind.value == LedProtocolKind.IPIXEL) {
+            val w = panelWidth()
+            val h = panelHeight()
+            val frame = MediaUtils.renderScoreboardFrame(
+                red = red,
+                blue = blue,
+                width = w,
+                height = h,
+                teamAName = teamAName,
+                teamBName = teamBName,
+                teamAColor = teamAColor,
+                teamBColor = teamBColor
+            )
             sendFullPixels(frame, w, h)
+            if (isRhxActive()) notifyStatus("Marcador $teamAName $red:$blue $teamBName")
         } else {
             ble.sendFrame(protocol.setAniNumScore(red, blue))
         }
@@ -1338,12 +1635,22 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
         bitmap: Bitmap,
         idPro: Int = 1,
         saveToFlash: Boolean = true,
-        applyGamma: Boolean = true
+        applyGamma: Boolean = true,
+        scrollLeft: Boolean = false,
+        showStyleOverride: Int? = null
     ) {
         stopActiveLoop()
         if (isRhxActive()) {
             val rgb = MediaUtils.bitmapToRgbArray(bitmap)
-            uploadRhxFrames(listOf(rgb), bitmap.width, bitmap.height, 100, "Imagen enviada a RHXPlus")
+            uploadRhxFrames(
+                frames = listOf(rgb),
+                width = bitmap.width,
+                height = bitmap.height,
+                delayMs = effectiveFrameDelayMs(8),
+                statusMsg = "Imagen enviada a RHXPlus",
+                scrollLeft = scrollLeft,
+                showStyleOverride = showStyleOverride
+            )
             return
         }
         if (ble.protocolKind.value == LedProtocolKind.IPIXEL) {
@@ -1383,7 +1690,7 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
                     storeRepo.decodeGifFrames(gifBytes, w, h)
                 }
                 if (frames.isNotEmpty()) {
-                    uploadRhxFrames(frames, w, h, 100, "GIF enviado a RHXPlus")
+                    uploadRhxFrames(frames, w, h, effectiveFrameDelayMs(8), "GIF enviado a RHXPlus")
                 } else {
                     notifyStatus("No se pudo decodificar el GIF")
                 }
@@ -1753,7 +2060,7 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 if (frames.isNotEmpty()) {
-                    uploadRhxFrames(frames, w, h, 100, "Store enviado a RHXPlus: ${item.title}")
+                    uploadRhxFrames(frames, w, h, effectiveFrameDelayMs(8), "Store enviado a RHXPlus: ${item.title}")
                 } else {
                     _uploadProgress.value = null
                     _activeAnimationId.value = null

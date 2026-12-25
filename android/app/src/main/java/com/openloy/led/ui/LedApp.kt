@@ -1257,6 +1257,15 @@ private fun GalleryScreen(
     var showChainSheet by remember { mutableStateOf(false) }
 
     var loadedMedia by remember { mutableStateOf<LoadedMedia?>(null) }
+    var mediaScrollLeft by remember { mutableStateOf(false) }
+    var mediaShowStyle by remember { mutableIntStateOf(1) }
+    var showMediaEffectSheet by remember { mutableStateOf(false) }
+    var mediaRotationDeg by remember { mutableIntStateOf(0) }
+    var mediaCropFill by remember { mutableStateOf(false) }
+    var showCropSheet by remember { mutableStateOf(false) }
+    var cropOffsetX by remember { mutableStateOf(0f) }
+    var cropOffsetY by remember { mutableStateOf(0f) }
+    var cropZoom by remember { mutableStateOf(1f) }
     var qrContent by remember { mutableStateOf("https://orfanik.local") }
     var qrPreview by remember { mutableStateOf<Bitmap?>(null) }
     var programSlot by remember { mutableIntStateOf(1) }
@@ -1264,6 +1273,7 @@ private fun GalleryScreen(
     var slotTargetStore by remember { mutableStateOf<StoreItem?>(null) }
     val slotNames by viewModel.slotNames.collectAsState()
     val slotPreviews by viewModel.slotPreviews.collectAsState()
+    val animationSpeed by viewModel.animationSpeed.collectAsState()
     val panelW by viewModel.drawWidth.collectAsState()
     val panelH by viewModel.drawHeight.collectAsState()
 
@@ -1271,7 +1281,15 @@ private fun GalleryScreen(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null) {
-            loadedMedia = MediaUtils.loadFromUri(context, uri, width, height)
+            val loaded = MediaUtils.loadFromUri(context, uri, width, height)
+            loadedMedia = loaded
+            mediaRotationDeg = 0
+            cropOffsetX = 0f
+            cropOffsetY = 0f
+            cropZoom = 1f
+            if (loaded != null && !loaded.isGif && loaded.originalBitmap != null) {
+                showCropSheet = true
+            }
         }
     }
 
@@ -1282,7 +1300,7 @@ private fun GalleryScreen(
         }
         if (section == GallerySection.ANIMATIONS || section == GallerySection.STORE) {
             while (true) {
-                delay(200L)
+                delay(450L)
                 previewTick++
             }
         }
@@ -1417,6 +1435,30 @@ private fun GalleryScreen(
                         onClick = { showChainSheet = true }
                     )
                 }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    "Velocidad",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Slider(
+                    value = animationSpeed.toFloat(),
+                    onValueChange = { viewModel.setAnimationSpeed(it.toInt()) },
+                    valueRange = 1f..10f,
+                    steps = 8,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    "$animationSpeed/10",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = LedCyan
+                )
             }
         }
 
@@ -1707,6 +1749,23 @@ private fun GalleryScreen(
 
             GallerySection.MEDIA -> {
                 SectionCard("Imagen o GIF desde tu galería") {
+                    val media = loadedMedia
+                    val transformedBitmap = remember(media, width, height, mediaRotationDeg, cropOffsetX, cropOffsetY, cropZoom) {
+                        val orig = media?.originalBitmap ?: media?.previewBitmap
+                        if (media != null && !media.isGif && orig != null) {
+                            MediaUtils.cropRotateAndPixelate(
+                                original = orig,
+                                targetW = width,
+                                targetH = height,
+                                rotationDeg = mediaRotationDeg,
+                                offsetNormX = cropOffsetX,
+                                offsetNormY = cropOffsetY,
+                                zoom = cropZoom
+                            )
+                        } else {
+                            media?.previewBitmap
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilledTonalButton(
                             onClick = { pickerLauncher.launch("image/*") },
@@ -1718,12 +1777,17 @@ private fun GalleryScreen(
                         }
                         Button(
                             onClick = {
-                                val media = loadedMedia ?: return@Button
-                                if (media.isGif) {
-                                    viewModel.sendRawGif(media.rawBytes, idPro = programSlot)
+                                val m = loadedMedia ?: return@Button
+                                if (m.isGif) {
+                                    viewModel.sendRawGif(m.rawBytes, idPro = programSlot)
                                 } else {
-                                    media.previewBitmap?.let {
-                                        viewModel.sendBitmapAsYstp(it, idPro = programSlot)
+                                    transformedBitmap?.let {
+                                        viewModel.sendBitmapAsYstp(
+                                            bitmap = it,
+                                            idPro = programSlot,
+                                            scrollLeft = mediaShowStyle == 19,
+                                            showStyleOverride = mediaShowStyle
+                                        )
                                     }
                                 }
                             },
@@ -1733,10 +1797,200 @@ private fun GalleryScreen(
                             Text(if (loadedMedia?.isGif == true) "Enviar GIF" else "Enviar imagen")
                         }
                     }
-                    loadedMedia?.previewBitmap?.let { bmp ->
+                    transformedBitmap?.let { bmp ->
                         Spacer(Modifier.height(10.dp))
                         val rgb = remember(bmp) { MediaUtils.bitmapToRgbArray(bmp) }
                         LedMatrixPreview(width = bmp.width, height = bmp.height, pixels = rgb)
+                        if (media != null && !media.isGif) {
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedButton(
+                                    onClick = { showCropSheet = true },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Recortar / girar", fontSize = 12.sp)
+                                }
+                                val currentEffectName = com.openloy.led.protocol.RhxProgramBuilder.IMAGE_EFFECTS
+                                    .firstOrNull { it.first == mediaShowStyle }?.second ?: "Estática"
+                                OutlinedButton(
+                                    onClick = { showMediaEffectSheet = true },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(currentEffectName, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (showMediaEffectSheet) {
+                    ModalBottomSheet(
+                        onDismissRequest = { showMediaEffectSheet = false },
+                        containerColor = LedSurface
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 20.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text("Efecto para imagen", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            Spacer(Modifier.height(4.dp))
+                            com.openloy.led.protocol.RhxProgramBuilder.IMAGE_EFFECTS.forEach { (styleId, name) ->
+                                val isSel = mediaShowStyle == styleId
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (isSel) LedSurfaceElevated else Color.Transparent)
+                                        .clickable {
+                                            mediaShowStyle = styleId
+                                            mediaScrollLeft = styleId == 19
+                                            showMediaEffectSheet = false
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(name, fontSize = 14.sp, fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal)
+                                    if (isSel) Icon(Icons.Default.Check, null, tint = LedCyan, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            Spacer(Modifier.height(16.dp))
+                        }
+                    }
+                }
+
+                if (showCropSheet && loadedMedia?.originalBitmap != null) {
+                    val originalBmp = loadedMedia!!.originalBitmap!!
+                    ModalBottomSheet(
+                        onDismissRequest = { showCropSheet = false },
+                        containerColor = LedSurface
+                    ) {
+                        val rotatedPreview = remember(originalBmp, mediaRotationDeg) {
+                            MediaUtils.rotateBitmap(originalBmp, mediaRotationDeg)
+                        }
+                        val pixelatedPreview = remember(originalBmp, width, height, mediaRotationDeg, cropOffsetX, cropOffsetY, cropZoom) {
+                            MediaUtils.cropRotateAndPixelate(
+                                original = originalBmp,
+                                targetW = width,
+                                targetH = height,
+                                rotationDeg = mediaRotationDeg,
+                                offsetNormX = cropOffsetX,
+                                offsetNormY = cropOffsetY,
+                                zoom = cropZoom
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text(
+                                "Recortar y girar antes de pixelar",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color.Black),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Image(
+                                        bitmap = rotatedPreview.asImageBitmap(),
+                                        contentDescription = "Original",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(160.dp)
+                                    )
+                                }
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text("Resultado", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    val rgb = remember(pixelatedPreview) { MediaUtils.bitmapToRgbArray(pixelatedPreview) }
+                                    LedMatrixPreview(
+                                        width = pixelatedPreview.width,
+                                        height = pixelatedPreview.height,
+                                        pixels = rgb,
+                                        modifier = Modifier.size(110.dp)
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text("Zoom", fontSize = 12.sp, modifier = Modifier.width(54.dp))
+                                Slider(
+                                    value = cropZoom,
+                                    onValueChange = { cropZoom = it },
+                                    valueRange = 1f..4f,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text("%.1f×".format(cropZoom), fontSize = 12.sp, color = LedCyan)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text("Horiz.", fontSize = 12.sp, modifier = Modifier.width(54.dp))
+                                Slider(
+                                    value = cropOffsetX,
+                                    onValueChange = { cropOffsetX = it },
+                                    valueRange = -1f..1f,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text("Vert.", fontSize = 12.sp, modifier = Modifier.width(54.dp))
+                                Slider(
+                                    value = cropOffsetY,
+                                    onValueChange = { cropOffsetY = it },
+                                    valueRange = -1f..1f,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { mediaRotationDeg = (mediaRotationDeg + 90) % 360 },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Rotar 90° ($mediaRotationDeg°)")
+                                }
+                                Button(
+                                    onClick = { showCropSheet = false },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Aplicar")
+                                }
+                            }
+                            Spacer(Modifier.height(12.dp))
+                        }
                     }
                 }
 
@@ -2460,11 +2714,12 @@ private fun ExtrasScreen(
     var clockShowDate by remember { mutableStateOf(false) }
 
     val clockStyles = listOf(
-        1 to "Digital minimalista",
-        2 to "Digital compacto",
-        3 to "Neón bicolor",
-        4 to "Marco decorativo"
+        1 to "Digital con fecha",
+        2 to "Apilado HH / MM",
+        3 to "Marco neón",
+        4 to "Analógico"
     )
+    var customTimerMinutes by remember { mutableStateOf("3") }
 
     Column(
         modifier = Modifier
@@ -2509,27 +2764,160 @@ private fun ExtrasScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Estilo ${styleId + 1} · $name", fontSize = 13.sp, fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal)
+                        Text("Estilo $styleId · $name", fontSize = 13.sp, fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal)
                         if (isSel) Icon(Icons.Default.Check, null, tint = LedCyan, modifier = Modifier.size(18.dp))
                     }
                 }
             }
         }
 
-        SectionCard("Cronómetro y cuenta atrás") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(onClick = { viewModel.showStopwatch() }, modifier = Modifier.weight(1f)) {
-                    Text("Crono")
+        SectionCard("Cronómetro (avanza desde 00:00)") {
+            val isTimerPaused by viewModel.timerPaused.collectAsState()
+            val isStopwatchActive = activeAnim == "stopwatch"
+            var swColor by remember { mutableIntStateOf(0x00FF00) }
+            var swLabel by remember { mutableStateOf("") }
+            var swLabelTop by remember { mutableStateOf(true) }
+            val timerPalette = listOf(0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0x00FFFF, 0xFF00FF, 0xFFFFFF)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Color", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    timerPalette.forEach { col ->
+                        val sel = swColor == col
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF000000L or col.toLong()))
+                                .border(if (sel) 2.dp else 1.dp, if (sel) Color.White else Color.DarkGray, CircleShape)
+                                .clickable { swColor = col }
+                        )
+                    }
                 }
-                FilledTonalButton(onClick = { viewModel.showTimer(1) }, modifier = Modifier.weight(1f)) {
-                    Text("1 min")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = swLabel,
+                        onValueChange = { swLabel = it.take(10) },
+                        label = { Text("Texto (opcional)") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(onClick = { swLabelTop = !swLabelTop }) {
+                        Text(if (swLabelTop) "Arriba" else "Abajo", fontSize = 12.sp)
+                    }
                 }
-                FilledTonalButton(onClick = { viewModel.showTimer(5) }, modifier = Modifier.weight(1f)) {
-                    Text("5 min")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { viewModel.showStopwatch(colorRgb = swColor, labelText = swLabel, labelOnTop = swLabelTop) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (isStopwatchActive) "Reiniciar" else "Iniciar")
+                    }
+                    if (isStopwatchActive) {
+                        FilledTonalButton(
+                            onClick = { viewModel.pauseOrResumeTimer() },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(if (isTimerPaused) "Reanudar" else "Pausar")
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.stopTimer() }
+                        ) {
+                            Icon(Icons.Default.Stop, contentDescription = "Detener", tint = LedPink, modifier = Modifier.size(16.dp))
+                        }
+                    }
                 }
-                if (activeAnim == "stopwatch" || activeAnim == "timer") {
-                    FilledTonalIconButton(onClick = { viewModel.stopActiveLoop() }) {
-                        Icon(Icons.Default.Stop, contentDescription = "Detener", tint = LedPink)
+            }
+        }
+
+        SectionCard("Cuenta atrás (retrocede a 00:00)") {
+            val isTimerPaused by viewModel.timerPaused.collectAsState()
+            val isCountdownActive = activeAnim == "timer"
+            var cdColor by remember { mutableIntStateOf(0xFFFF00) }
+            var cdLabel by remember { mutableStateOf("") }
+            var cdLabelTop by remember { mutableStateOf(true) }
+            val timerPalette = listOf(0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00, 0x00FFFF, 0xFF00FF, 0xFFFFFF)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Color", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    timerPalette.forEach { col ->
+                        val sel = cdColor == col
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF000000L or col.toLong()))
+                                .border(if (sel) 2.dp else 1.dp, if (sel) Color.White else Color.DarkGray, CircleShape)
+                                .clickable { cdColor = col }
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = cdLabel,
+                        onValueChange = { cdLabel = it.take(10) },
+                        label = { Text("Texto (opcional)") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(onClick = { cdLabelTop = !cdLabelTop }) {
+                        Text(if (cdLabelTop) "Arriba" else "Abajo", fontSize = 12.sp)
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = customTimerMinutes,
+                        onValueChange = { v -> customTimerMinutes = v.filter { it.isDigit() }.take(3) },
+                        label = { Text("Minutos") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            val mins = customTimerMinutes.toIntOrNull()?.coerceIn(1, 180) ?: 1
+                            customTimerMinutes = mins.toString()
+                            viewModel.showTimer(mins, colorRgb = cdColor, labelText = cdLabel, labelOnTop = cdLabelTop)
+                        }
+                    ) {
+                        Text("Iniciar")
+                    }
+                }
+                if (isCountdownActive) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = { viewModel.pauseOrResumeTimer() },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(if (isTimerPaused) "Reanudar" else "Pausar")
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.stopTimer() },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Stop, contentDescription = "Detener", tint = LedPink, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Detener")
+                        }
                     }
                 }
             }
@@ -2550,27 +2938,125 @@ private fun ExtrasScreen(
             }
         }
 
-        SectionCard("Marcador deportivo (7-Segmentos)") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Rojo $redScore — $blueScore Azul", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        SectionCard("Marcador deportivo") {
+            var teamAName by remember { mutableStateOf("LOC") }
+            var teamBName by remember { mutableStateOf("VIS") }
+            var teamAColor by remember { mutableIntStateOf(0xFF1744) }
+            var teamBColor by remember { mutableIntStateOf(0x00E5FF) }
+            val teamPalette = listOf(0xFF1744, 0x00E5FF, 0x76FF03, 0xFFEA00, 0xFF6D00, 0xD500F9, 0x2979FF, 0xFFFFFF)
+            val sendScore = {
+                viewModel.showScoreboard(
+                    red = redScore,
+                    blue = blueScore,
+                    teamAName = teamAName,
+                    teamBName = teamBName,
+                    teamAColor = teamAColor,
+                    teamBColor = teamBColor
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                // Equipo A
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = teamAName,
+                        onValueChange = { teamAName = it.take(5) },
+                        label = { Text("Equipo 1") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilledTonalButton(onClick = {
+                        redScore = (redScore - 1).coerceAtLeast(0)
+                        sendScore()
+                    }) { Text("−") }
+                    Text(
+                        "$redScore",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        color = Color(0xFF000000L or teamAColor.toLong()),
+                        modifier = Modifier.width(28.dp),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
                     FilledTonalButton(onClick = {
                         redScore++
-                        viewModel.showScoreboard(redScore, blueScore)
-                    }) { Text("+R") }
+                        sendScore()
+                    }) { Text("+") }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    teamPalette.forEach { col ->
+                        val sel = teamAColor == col
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF000000L or col.toLong()))
+                                .border(if (sel) 2.dp else 1.dp, if (sel) Color.White else Color.DarkGray, CircleShape)
+                                .clickable { teamAColor = col; sendScore() }
+                        )
+                    }
+                }
+                HorizontalDivider(color = LedSurfaceElevated)
+                // Equipo B
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = teamBName,
+                        onValueChange = { teamBName = it.take(5) },
+                        label = { Text("Equipo 2") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilledTonalButton(onClick = {
+                        blueScore = (blueScore - 1).coerceAtLeast(0)
+                        sendScore()
+                    }) { Text("−") }
+                    Text(
+                        "$blueScore",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        color = Color(0xFF000000L or teamBColor.toLong()),
+                        modifier = Modifier.width(28.dp),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
                     FilledTonalButton(onClick = {
                         blueScore++
-                        viewModel.showScoreboard(redScore, blueScore)
-                    }) { Text("+A") }
-                    OutlinedButton(onClick = {
-                        redScore = 0
-                        blueScore = 0
-                        viewModel.showScoreboard(0, 0)
-                    }) { Text("0") }
+                        sendScore()
+                    }) { Text("+") }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    teamPalette.forEach { col ->
+                        val sel = teamBColor == col
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF000000L or col.toLong()))
+                                .border(if (sel) 2.dp else 1.dp, if (sel) Color.White else Color.DarkGray, CircleShape)
+                                .clickable { teamBColor = col; sendScore() }
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            redScore = 0
+                            blueScore = 0
+                            sendScore()
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Reiniciar 0–0") }
+                    Button(
+                        onClick = sendScore,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Enviar") }
                 }
             }
         }
