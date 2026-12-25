@@ -180,7 +180,7 @@ class RhxProtocolTest {
             listOf(frame), width = 64, height = 64, delayMs = 400, scrollLeft = true
         )
         assertEquals(0x13, scrollPayload[0xC3].toInt() and 0xFF) // scroll left showStyle = 0x13
-        assertEquals(20, scrollPayload[0xC4].toInt() and 0xFF)   // speed = 400 / 20
+        assertEquals(50, scrollPayload[0xC4].toInt() and 0xFF)   // speed = 400 / 8
         val text = String(payload, Charsets.ISO_8859_1)
         assertTrue(text.contains("ProPhoneMsg-R)HPHMSG(X-"))
         assertEquals(16, RhxProtocol.clean(payload).size)

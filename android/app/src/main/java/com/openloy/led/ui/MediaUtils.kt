@@ -36,6 +36,29 @@ object MediaUtils {
     }
 
     /**
+     * Recorta la región normalizada (`0..1`) sobre la imagen rotada de alta resolución
+     * y luego la escala/pixela al tamaño exacto del panel (`targetW × targetH`).
+     */
+    fun cropNormalizedRect(
+        original: Bitmap,
+        targetW: Int,
+        targetH: Int,
+        rotationDeg: Int,
+        leftNorm: Float,
+        topNorm: Float,
+        widthNorm: Float,
+        heightNorm: Float
+    ): Bitmap {
+        val rotated = rotateBitmap(original, rotationDeg)
+        val l = (leftNorm.coerceIn(0f, 1f) * rotated.width).toInt().coerceIn(0, (rotated.width - 1).coerceAtLeast(0))
+        val t = (topNorm.coerceIn(0f, 1f) * rotated.height).toInt().coerceIn(0, (rotated.height - 1).coerceAtLeast(0))
+        val w = (widthNorm.coerceIn(0.01f, 1f) * rotated.width).toInt().coerceIn(1, rotated.width - l)
+        val h = (heightNorm.coerceIn(0.01f, 1f) * rotated.height).toInt().coerceIn(1, rotated.height - t)
+        val cropped = Bitmap.createBitmap(rotated, l, t, w, h)
+        return Bitmap.createScaledBitmap(cropped, targetW, targetH, true)
+    }
+
+    /**
      * Recorta la región elegida sobre la imagen rotada de alta resolución y recién entonces
      * la escala/pixela al tamaño exacto del panel (`targetW × targetH`).
      */

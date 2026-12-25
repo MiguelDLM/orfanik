@@ -1117,6 +1117,53 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateChainItem(
+        id: String,
+        durationSec: Int,
+        transition: ChainTransition,
+        newText: String? = null,
+        newColorRgb: Int? = null
+    ) {
+        _chainItems.value = _chainItems.value.map { step ->
+            if (step.id != id) step else when (step) {
+                is ChainItem.AnimationStep -> step.copy(
+                    durationSec = durationSec.coerceIn(1, 30),
+                    transition = transition
+                )
+                is ChainItem.EmojiStep -> step.copy(
+                    durationSec = durationSec.coerceIn(1, 30),
+                    transition = transition
+                )
+                is ChainItem.TextStep -> step.copy(
+                    text = newText?.takeIf { it.isNotBlank() } ?: step.text,
+                    colorRgb = newColorRgb ?: step.colorRgb,
+                    durationSec = durationSec.coerceIn(1, 30),
+                    transition = transition
+                )
+            }
+        }
+    }
+
+    fun previewChainItem(step: ChainItem, w: Int, h: Int): IntArray {
+        return when (step) {
+            is ChainItem.AnimationStep -> {
+                val preset = PixelLibrary.ALL_PRESETS_BY_ID[step.presetId]
+                    ?: PixelLibrary.ANIMATIONS.first()
+                preset.renderFrame(0, w, h)
+            }
+            is ChainItem.EmojiStep -> {
+                val emoji = PixelLibrary.EMOJIS.find { it.id == step.emojiId }
+                    ?: PixelLibrary.EMOJIS.first()
+                PixelLibrary.renderEmojiPixels(emoji, w, h)
+            }
+            is ChainItem.TextStep -> {
+                MediaUtils.bitmapToRgbArray(
+                    MediaUtils.renderTextBitmap(step.text, w, h, step.colorRgb)
+                )
+            }
+        }
+    }
+
     fun clearChain() {
         stopActiveLoop()
         _chainItems.value = emptyList()
@@ -1137,6 +1184,87 @@ class LedViewModel(application: Application) : AndroidViewModel(application) {
         val w = panelWidth()
         val h = panelHeight()
         _activeAnimationId.value = "chain_sequence"
+
+        if (isRhxActive()) {
+            _uploadProgress.value = 0f
+            liveLoopJob = viewModelScope.launch {
+                // Compile ALL chained steps into ONE single native multiframe RHXPlus program!
+                // Stored in backpack flash: instant transitions, zero continuous BLE, runs standalone.
+                val frameDelayMs = effectiveFrameDelayMs(5).coerceIn(200, 600)
+                val maxTotalFrames = 80
+                val perStepBudget = (maxTotalFrames / items.size.coerceAtLeast(1)).coerceIn(6, 32)
+                val compiledFrames = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                    val out = mutableListOf<IntArray>()
+                    for (stepIndex in items.indices) {
+                        val step = items[stepIndex]
+                        val targetHoldFrames = ((step.durationSec.coerceIn(1, 30) * 1400) / frameDelayMs)
+                            .coerceIn(2, perStepBudget)
+                        val stepFrames = when (step) {
+                            is ChainItem.AnimationStep -> {
+                                val preset = PixelLibrary.ANIMATIONS.firstOrNull { it.id == step.presetId }
+                                    ?: PixelLibrary.EYE_PRESETS.firstOrNull { it.id == step.presetId }
+                                if (preset != null) {
+                                    (0 until targetHoldFrames).map { f ->
+                                        val srcIdx = f % preset.frameCount
+                                        val base = preset.renderFrame(srcIdx, w, h)
+                                        PixelLibrary.applyEffectModifier(base, w, h, step.effect, srcIdx)
+                                    }
+                                } else emptyList()
+                            }
+                            is ChainItem.TextStep -> {
+                                val frame = MediaUtils.bitmapToRgbArray(
+                                    MediaUtils.renderTextBitmap(step.text, w, h, step.colorRgb)
+                                )
+                                List(targetHoldFrames) { frame }
+                            }
+                            else -> {
+                                val frame = PixelLibrary.applyEffectModifier(
+                                    renderChainStepFrame(step, 0, w, h), w, h, step.effect, 0
+                                )
+                                List(targetHoldFrames) { frame }
+                            }
+                        }
+                        if (stepFrames.isEmpty()) continue
+                        if (out.isNotEmpty() && step.transition != ChainTransition.NONE) {
+                            val prevFrame = out.last()
+                            val firstNext = stepFrames.first()
+                            out.add(
+                                PixelLibrary.renderTransitionFrame(prevFrame, firstNext, w, h, step.transition, 0.5f)
+                            )
+                        }
+                        out.addAll(stepFrames)
+                    }
+                    out
+                }
+
+                if (compiledFrames.isEmpty()) {
+                    _uploadProgress.value = null
+                    notifyStatus("No se pudo compilar la secuencia")
+                    return@launch
+                }
+                val payload = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                    RhxProgramBuilder.buildProgramPayload(
+                        frames = compiledFrames,
+                        width = w,
+                        height = h,
+                        delayMs = frameDelayMs
+                    )
+                }
+                val ok = if (rhxWifi.isConnected.value) {
+                    rhxWifi.sendFragmentsWithAck(RhxProtocol.fragmentPayload(payload)) { s, t ->
+                        _uploadProgress.value = s.toFloat() / t.toFloat()
+                    }
+                } else {
+                    ble.uploadRhxProgram(payload) { _uploadProgress.value = it }
+                }
+                _uploadProgress.value = null
+                notifyStatus(
+                    if (ok) "Secuencia guardada en la mochila (${compiledFrames.size} frames)"
+                    else "Error enviando secuencia"
+                )
+            }
+            return
+        }
 
         liveLoopJob = viewModelScope.launch {
             var prev: IntArray? = null

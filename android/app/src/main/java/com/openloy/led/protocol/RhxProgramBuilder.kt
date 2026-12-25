@@ -239,7 +239,7 @@ object RhxProgramBuilder {
             else -> 0x01
         }
         out.write(showStyle and 0xFF)
-        out.write((safeDelay / 20).coerceIn(1, 255))
+        out.write((safeDelay / 8).coerceIn(1, 255))
         out.write(if (isAnim || showStyle != 0x01) 0x00 else 0x01)
         out.writeBe(safeFrames.size, 2)
         out.writeBe(safeW, 2)

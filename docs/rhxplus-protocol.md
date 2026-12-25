@@ -239,3 +239,32 @@ Verificado por volcado real (`AC 01`) desde modo Pro (`mainViewEdition = 2`):
       - `Rect 1` (`0x815`, **Texto arriba**): `rectType = 0x01`, `rectW = 64`, `rectH = 30`, `x_right = 64`, `y_top = 0`, `showStyle` (`0x01` estático / `0x13` scroll), `frames = 1`, `dataOffset = 0x0841`.
   - **Fondo animado (`rectBgFlag = 0x07`)**: opcional en `Rect 0`, apunta a un bloque `rectBg` (`+0x20` B) con `bgFrames` y `bgDataOffset` (bitplanes multiframe ubicados tras el bloque JSON).
 
+---
+
+## 9. Guía de expansión a otros dispositivos RHXPlus / matrices LED
+
+Para añadir soporte a otro controlador RHXPlus (distinta resolución, chip o escaneo) sin afectar a `RHX8-Q1C`:
+
+### 9.1 Descubrimiento inicial en hardware real
+1. **Identificación**: enviar `readVersion` (`0x83`) → primer byte = ID de tarjeta (`0xD8` / `216` = `RHX8-Q1C`). Consultar `Configure.json` para su familia (`LN882H_F`, etc.), resoluciones soportadas y `romSize`.
+2. **Parámetros de escaneo (`readSetting`, `0x82`)**: guardar los 92 bytes devueltos y comprobar que el `ScanF code` sea el correcto para el panel físico. No asumir que el `code` de fábrica coincide con el cableado del panel (en `RHX8-Q1C` `64×64` el código funcional es `321` / `0x41`, no `161` / `0xA1`).
+3. **Volcado de referencia (`readProgram`, `AC 01`)**: si un modo falla, enviar un ejemplo mínimo desde la app oficial y leer `0x0000..totalPlus1` por BLE/Wi-Fi. Recordar que `78 E1` exige el byte inicial `0x00` antes de `0xFF` y suma final `sum(payload[1 .. size-4])` en `u32 BE`.
+
+### 9.2 Perfil de dispositivo parametrizable en `RhxProgramBuilder`
+Al incorporar un nuevo modelo, solo es necesario ajustar estos 4 parámetros:
+- **`screenSetting` (92 B)**: bloque `readSetting` correspondiente al `ScanF code` verificado del panel.
+- **`channelShifts: IntArray`**: orden físico de los 3 planos de color (en `RHX8-Q1C` es **`[0, 16, 8]` = `BRG`**; en otros paneles puede ser `RGB = [16, 8, 0]` o `GRB = [8, 16, 0]`). Validar siempre con 3 franjas sólidas (una por plano).
+- **`grey`**: `0` (1 plano/canal, mínimo tamaño y compatibilidad total) o mayor si el controlador admite más escala de grises.
+- **Calibración de `speed`**: en `RHX8-Q1C`, `safeDelay / 8` (rango `1..255`) ajusta mejor el tiempo por frame en `showStyle = 0x19`. En otros firmwares puede variar el tick base; medir una secuencia de duración conocida (ej. 5 s / 8 s) y calibrar el divisor.
+
+### 9.3 Arquitectura de UI y funciones reutilizables
+- **Secuencia / Playlist autónoma**: compilar todos los pasos (`AnimationStep`, `TextStep`, `EmojiStep`) y sus transiciones en **un único programa multiframe** (`togglePlayChain()`). Así la mochila/panel lo reproduce desde flash sin tráfico BLE continuo y con transiciones instantáneas.
+- **Regiones compuestas (`rectCount = 2`)**: usar dos `Rect` independientes (`rectType = 5` para `Timer` + `rectType = 1` estático para texto opcional) en vez de intentar sobrescribir `rectBg`.
+- **Modos estáticos vs. efectos**: usar los 25 valores oficiales de `showStyle` (`ImageProperty.qml`), con **`0x01` = `Static`** real (`0x02` es `Random` y `0x13` es `Scroll izquierda`).
+- **Recorte previo (`PhotoCropDialog`)**: recortar siempre sobre la imagen original rotada en alta resolución (`cropNormalizedRect`) con `statusBarsPadding()` y `navigationBarsPadding()` antes de pixelar a `panelW × panelH`.
+- **Rendimiento de galería**: para paneles de ≥1,024 px (`64×64` o mayores), `LedMatrixPreview` usa la ruta rápida de `Bitmap` + `FilterQuality.None` en miniaturas no interactivas.
+
+### 9.4 Verificación mínima antes de publicar cambios
+1. Ejecutar `testDebugUnitTest` (incluye validación de checksums, `totalPlus1`, `BRG`, `showStyle`, `rectType = 5` y `rectCount = 2`).
+2. Comprobar que el `git diff` no contenga direcciones MAC, sufijos de serie BLE, IPs privadas/VPN, contraseñas ni rutas locales.
+

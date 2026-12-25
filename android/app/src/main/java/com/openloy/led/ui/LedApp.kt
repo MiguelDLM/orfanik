@@ -400,6 +400,7 @@ private fun ConnectionPill(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun HomeDashboard(
     viewModel: LedViewModel,
@@ -542,6 +543,327 @@ private fun HomeDashboard(
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+        }
+
+        val homeChainItems by viewModel.chainItems.collectAsState()
+        val homeActiveAnim by viewModel.activeAnimationId.collectAsState()
+        val homeActiveChainIdx by viewModel.activeChainStepIndex.collectAsState()
+        val isHomeChainPlaying = homeActiveAnim == "chain_sequence"
+        var editingChainStep by remember { mutableStateOf<ChainItem?>(null) }
+        var showAddChainSheet by remember { mutableStateOf(false) }
+
+        SectionCard("Secuencia") {
+            Button(
+                onClick = { viewModel.togglePlayChain() },
+                enabled = homeChainItems.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    if (isHomeChainPlaying) Icons.Default.Stop else Icons.Default.PlayArrow,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(if (isHomeChainPlaying) "Detener secuencia" else "Reproducir (${homeChainItems.size})")
+            }
+
+            // Visual 2-column grid: preview tiles with circular (−) remove badge + dashed (+) add tile
+            val tileEntries: List<ChainItem?> = homeChainItems + listOf<ChainItem?>(null)
+            tileEntries.chunked(2).forEach { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    pair.forEach { step ->
+                        if (step != null) {
+                            val stepIdx = homeChainItems.indexOfFirst { it.id == step.id }
+                            val isCurrent = isHomeChainPlaying && homeActiveChainIdx == stepIdx
+                            val previewPixels = remember(step, panelW, panelH) {
+                                viewModel.previewChainItem(step, panelW, panelH)
+                            }
+                            Box(modifier = Modifier.weight(1f)) {
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .border(
+                                            width = if (isCurrent) 2.dp else 1.dp,
+                                            color = if (isCurrent) LedCyan else LedSurfaceElevated,
+                                            shape = RoundedCornerShape(14.dp)
+                                        )
+                                        .clickable { editingChainStep = step },
+                                    colors = CardDefaults.cardColors(containerColor = LedSurfaceElevated)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        LedMatrixPreview(width = panelW, height = panelH, pixels = previewPixels)
+                                        Text(
+                                            step.title,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            "${step.durationSec}s · ${step.transition.label}",
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                // Circular (−) badge at top-right corner
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(4.dp)
+                                        .size(24.dp)
+                                        .clip(CircleShape)
+                                        .background(LedPink)
+                                        .clickable { viewModel.removeChainItem(step.id) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("−", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                }
+                            }
+                        } else {
+                            // Dashed (+) add tile
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(148.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color.Transparent)
+                                    .clickable { showAddChainSheet = true },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                                    drawRoundRect(
+                                        color = Color(0xFF00E5FF).copy(alpha = 0.55f),
+                                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(14.dp.toPx(), 14.dp.toPx()),
+                                        style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                            width = 2.dp.toPx(),
+                                            pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
+                                        )
+                                    )
+                                }
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text("+", fontSize = 36.sp, color = LedCyan, fontWeight = FontWeight.Light)
+                                    Text("Añadir", fontSize = 12.sp, color = LedCyan)
+                                }
+                            }
+                        }
+                    }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+
+        if (showAddChainSheet) {
+            ModalBottomSheet(
+                onDismissRequest = { showAddChainSheet = false },
+                containerColor = LedSurface
+            ) {
+                var newText by remember { mutableStateOf("HOLA") }
+                var newColor by remember { mutableIntStateOf(0x00E5FF) }
+                var newDur by remember { mutableIntStateOf(4) }
+                var newTrans by remember { mutableStateOf(ChainTransition.NONE) }
+                val palette = listOf(0xFF1744, 0x00E5FF, 0x76FF03, 0xFFEA00, 0xD500F9, 0xFFFFFF)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text("Añadir a la secuencia", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(
+                            onClick = {
+                                showAddChainSheet = false
+                                onNavigate(MainTab.GALLERY, GallerySection.ANIMATIONS)
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Animación") }
+                        FilledTonalButton(
+                            onClick = {
+                                showAddChainSheet = false
+                                onNavigate(MainTab.GALLERY, GallerySection.MEDIA)
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Imagen") }
+                    }
+                    HorizontalDivider(color = LedSurfaceElevated)
+                    Text("O añadir texto directo", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OutlinedTextField(
+                        value = newText,
+                        onValueChange = { newText = it.take(16) },
+                        label = { Text("Texto") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        palette.forEach { col ->
+                            val sel = newColor == col
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF000000L or col.toLong()))
+                                    .border(if (sel) 2.dp else 1.dp, if (sel) Color.White else Color.DarkGray, CircleShape)
+                                    .clickable { newColor = col }
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Duración: ${newDur}s", fontSize = 13.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(onClick = { newDur = (newDur - 1).coerceAtLeast(1) }) { Text("−") }
+                            OutlinedButton(onClick = { newDur = (newDur + 1).coerceAtMost(30) }) { Text("+") }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ChainTransition.entries.forEach { tr ->
+                            FilterChip(
+                                selected = newTrans == tr,
+                                onClick = { newTrans = tr },
+                                label = { Text(tr.label, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            if (newText.isNotBlank()) {
+                                viewModel.addTextToChain(
+                                    text = newText,
+                                    font = LedFont.PIXEL_3X5,
+                                    colorRgb = newColor,
+                                    durationSec = newDur,
+                                    scrollMode = TextScrollMode.STATIC
+                                )
+                                val added = viewModel.chainItems.value.lastOrNull()
+                                if (added != null) {
+                                    viewModel.setChainItemTransition(added.id, newTrans)
+                                }
+                            }
+                            showAddChainSheet = false
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Guardar texto") }
+                    Spacer(Modifier.height(12.dp))
+                }
+            }
+        }
+
+        editingChainStep?.let { step ->
+            ModalBottomSheet(
+                onDismissRequest = { editingChainStep = null },
+                containerColor = LedSurface
+            ) {
+                var editDur by remember(step.id) { mutableIntStateOf(step.durationSec) }
+                var editTrans by remember(step.id) { mutableStateOf(step.transition) }
+                var editText by remember(step.id) { mutableStateOf(if (step is ChainItem.TextStep) step.text else "") }
+                var editColor by remember(step.id) { mutableIntStateOf(if (step is ChainItem.TextStep) step.colorRgb else 0x00E5FF) }
+                val palette = listOf(0xFF1744, 0x00E5FF, 0x76FF03, 0xFFEA00, 0xD500F9, 0xFFFFFF)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text("Editar: ${step.title}", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    if (step is ChainItem.TextStep) {
+                        OutlinedTextField(
+                            value = editText,
+                            onValueChange = { editText = it.take(16) },
+                            label = { Text("Texto") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            palette.forEach { col ->
+                                val sel = editColor == col
+                                Box(
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF000000L or col.toLong()))
+                                        .border(if (sel) 2.dp else 1.dp, if (sel) Color.White else Color.DarkGray, CircleShape)
+                                        .clickable { editColor = col }
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Duración: ${editDur}s", fontSize = 13.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(onClick = { editDur = (editDur - 1).coerceAtLeast(1) }) { Text("−") }
+                            OutlinedButton(onClick = { editDur = (editDur + 1).coerceAtMost(30) }) { Text("+") }
+                        }
+                    }
+                    Text("Transición / efecto al finalizar", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ChainTransition.entries.forEach { tr ->
+                            FilterChip(
+                                selected = editTrans == tr,
+                                onClick = { editTrans = tr },
+                                label = { Text(tr.label, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.removeChainItem(step.id)
+                                editingChainStep = null
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Eliminar", color = LedPink) }
+                        Button(
+                            onClick = {
+                                viewModel.updateChainItem(
+                                    id = step.id,
+                                    durationSec = editDur,
+                                    transition = editTrans,
+                                    newText = if (step is ChainItem.TextStep) editText else null,
+                                    newColorRgb = if (step is ChainItem.TextStep) editColor else null
+                                )
+                                editingChainStep = null
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Guardar") }
+                    }
+                    Spacer(Modifier.height(12.dp))
                 }
             }
         }
@@ -1257,15 +1579,13 @@ private fun GalleryScreen(
     var showChainSheet by remember { mutableStateOf(false) }
 
     var loadedMedia by remember { mutableStateOf<LoadedMedia?>(null) }
+    var croppedBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var mediaScrollLeft by remember { mutableStateOf(false) }
     var mediaShowStyle by remember { mutableIntStateOf(1) }
     var showMediaEffectSheet by remember { mutableStateOf(false) }
     var mediaRotationDeg by remember { mutableIntStateOf(0) }
     var mediaCropFill by remember { mutableStateOf(false) }
     var showCropSheet by remember { mutableStateOf(false) }
-    var cropOffsetX by remember { mutableStateOf(0f) }
-    var cropOffsetY by remember { mutableStateOf(0f) }
-    var cropZoom by remember { mutableStateOf(1f) }
     var qrContent by remember { mutableStateOf("https://orfanik.local") }
     var qrPreview by remember { mutableStateOf<Bitmap?>(null) }
     var programSlot by remember { mutableIntStateOf(1) }
@@ -1283,10 +1603,8 @@ private fun GalleryScreen(
         if (uri != null) {
             val loaded = MediaUtils.loadFromUri(context, uri, width, height)
             loadedMedia = loaded
+            croppedBitmap = loaded?.previewBitmap
             mediaRotationDeg = 0
-            cropOffsetX = 0f
-            cropOffsetY = 0f
-            cropZoom = 1f
             if (loaded != null && !loaded.isGif && loaded.originalBitmap != null) {
                 showCropSheet = true
             }
@@ -1750,21 +2068,10 @@ private fun GalleryScreen(
             GallerySection.MEDIA -> {
                 SectionCard("Imagen o GIF desde tu galería") {
                     val media = loadedMedia
-                    val transformedBitmap = remember(media, width, height, mediaRotationDeg, cropOffsetX, cropOffsetY, cropZoom) {
-                        val orig = media?.originalBitmap ?: media?.previewBitmap
-                        if (media != null && !media.isGif && orig != null) {
-                            MediaUtils.cropRotateAndPixelate(
-                                original = orig,
-                                targetW = width,
-                                targetH = height,
-                                rotationDeg = mediaRotationDeg,
-                                offsetNormX = cropOffsetX,
-                                offsetNormY = cropOffsetY,
-                                zoom = cropZoom
-                            )
-                        } else {
-                            media?.previewBitmap
-                        }
+                    val transformedBitmap = if (media != null && !media.isGif) {
+                        croppedBitmap ?: media.previewBitmap
+                    } else {
+                        media?.previewBitmap
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilledTonalButton(
@@ -1867,131 +2174,18 @@ private fun GalleryScreen(
                 }
 
                 if (showCropSheet && loadedMedia?.originalBitmap != null) {
-                    val originalBmp = loadedMedia!!.originalBitmap!!
-                    ModalBottomSheet(
-                        onDismissRequest = { showCropSheet = false },
-                        containerColor = LedSurface
-                    ) {
-                        val rotatedPreview = remember(originalBmp, mediaRotationDeg) {
-                            MediaUtils.rotateBitmap(originalBmp, mediaRotationDeg)
+                    com.openloy.led.ui.components.PhotoCropDialog(
+                        originalBitmap = loadedMedia!!.originalBitmap!!,
+                        panelWidth = width,
+                        panelHeight = height,
+                        initialRotationDeg = mediaRotationDeg,
+                        onDismiss = { showCropSheet = false },
+                        onApply = { resultBmp, newRot ->
+                            croppedBitmap = resultBmp
+                            mediaRotationDeg = newRot
+                            showCropSheet = false
                         }
-                        val pixelatedPreview = remember(originalBmp, width, height, mediaRotationDeg, cropOffsetX, cropOffsetY, cropZoom) {
-                            MediaUtils.cropRotateAndPixelate(
-                                original = originalBmp,
-                                targetW = width,
-                                targetH = height,
-                                rotationDeg = mediaRotationDeg,
-                                offsetNormX = cropOffsetX,
-                                offsetNormY = cropOffsetY,
-                                zoom = cropZoom
-                            )
-                        }
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Text(
-                                "Recortar y girar antes de pixelar",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 16.sp
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(Color.Black),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Image(
-                                        bitmap = rotatedPreview.asImageBitmap(),
-                                        contentDescription = "Original",
-                                        contentScale = ContentScale.Fit,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(160.dp)
-                                    )
-                                }
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text("Resultado", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    val rgb = remember(pixelatedPreview) { MediaUtils.bitmapToRgbArray(pixelatedPreview) }
-                                    LedMatrixPreview(
-                                        width = pixelatedPreview.width,
-                                        height = pixelatedPreview.height,
-                                        pixels = rgb,
-                                        modifier = Modifier.size(110.dp)
-                                    )
-                                }
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text("Zoom", fontSize = 12.sp, modifier = Modifier.width(54.dp))
-                                Slider(
-                                    value = cropZoom,
-                                    onValueChange = { cropZoom = it },
-                                    valueRange = 1f..4f,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text("%.1f×".format(cropZoom), fontSize = 12.sp, color = LedCyan)
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text("Horiz.", fontSize = 12.sp, modifier = Modifier.width(54.dp))
-                                Slider(
-                                    value = cropOffsetX,
-                                    onValueChange = { cropOffsetX = it },
-                                    valueRange = -1f..1f,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text("Vert.", fontSize = 12.sp, modifier = Modifier.width(54.dp))
-                                Slider(
-                                    value = cropOffsetY,
-                                    onValueChange = { cropOffsetY = it },
-                                    valueRange = -1f..1f,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedButton(
-                                    onClick = { mediaRotationDeg = (mediaRotationDeg + 90) % 360 },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text("Rotar 90° ($mediaRotationDeg°)")
-                                }
-                                Button(
-                                    onClick = { showCropSheet = false },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text("Aplicar")
-                                }
-                            }
-                            Spacer(Modifier.height(12.dp))
-                        }
-                    }
+                    )
                 }
 
                 if (capabilities.supportsQrCode) {
